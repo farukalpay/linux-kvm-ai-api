@@ -78,7 +78,7 @@ void ring3_main(void)
         return;
     }
 
-    /* Normal 4-ring evaluation flow: exercise Ring 3 heap/FDs + fast SYSCALL */
+    /* Normal 4-ring evaluation flow (and RING_TEST_AI_EXEC): exercise Ring 3 heap/FDs + fast SYSCALL */
     ring3_run_ulib(&r3_local);
     mb->r3 = r3_local;
 

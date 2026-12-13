@@ -1,6 +1,6 @@
-# Linux KVM / AI API — 4-Ring x86-64 Microkernel, AMD-V Nested SVM + NPT & Host Ring-0 Decision Gates
+# Linux KVM / AI API — Autonomous 4-Ring x86-64 Microkernel, AMD-V Nested SVM + NPT & Host Ring-0 Decision Gates
 
-A hardware-enforced, multi-layer x86-64 systems architecture combining a **Host Linux Ring-0 kernel subsystem** (`kernel_decision_gates.ko`), a **freestanding 4-ring bare-metal microkernel** (`CPL 3 → 2 → 1 → 0 → 1 → 2 → 3`) running under `/dev/kvm`, **hardware nested virtualization** (`L2 → L3` via AMD-V `VMRUN` + 4-level Nested Page Tables), and an **advisory AI bridge** (Fireworks AI `accounts/fireworks/models/deepseek-v4p1-flash` or DeepSeek HTTPS API) gated by Ring-0 C/ASM parity and KVM isolation proofs.
+A hardware-enforced, multi-layer x86-64 systems architecture combining a **Host Linux Ring-0 kernel subsystem** (`kernel_decision_gates.ko`), a **freestanding 4-ring bare-metal microkernel** (`CPL 3 → 2 → 1 → 0 → 1 → 2 → 3`) running under `/dev/kvm`, **hardware nested virtualization** (`L2 → L3` via AMD-V `VMRUN` + 4-level Nested Page Tables), and an **autonomous closed-loop AI execution bridge** (Fireworks AI `accounts/fireworks/models/deepseek-v4p1-flash` or DeepSeek HTTPS API) capable of mutating Host Ring-0 AI policy (`DG_IOCTL_AI_POLICY`), escalating from `CPL=3` to `CPL=0`, and executing synthesized x86-64 and nested L3 SVM machine code on bare-metal KVM silicon.
 
 > [!IMPORTANT]
 > **Mandatory Hardware KVM Requirement:** `/dev/kvm` (API version `12`) and nested hardware virtualization (`svm` + `npt` on AMD or `vmx` + `ept` on Intel) are strict runtime prerequisites. There is **no software emulation fallback** (`kvm_software_fallback: false`). Missing or inaccessible `/dev/kvm` halts both the preflight and the AI bridge before any network request is made.
@@ -20,11 +20,11 @@ A hardware-enforced, multi-layer x86-64 systems architecture combining a **Host 
    - [Workflow 1: KVM Hardware Preflight (`kvm/kvm_preflight.py`)](#workflow-1-kvm-hardware-preflight-kvmkvm_preflightpy)
    - [Workflow 2: Host Ring-0 Client (`ai/kernel_client.py`)](#workflow-2-host-ring-0-client-aikernel_clientpy)
    - [Workflow 3: `kvmaifs` Kernel VFS (`/sys/kernel/kvmaifs`)](#workflow-3-kvmaifs-kernel-vfs-syskernelkvmaifs)
-   - [Workflow 4: 4-Ring KVM + L3 Nested VMRUN (`kvm_ring_runner eval`)](#workflow-4-4-ring-kvm--l3-nested-vmrun-kvm_ring_runner-eval)
+   - [Workflow 4: 4-Ring KVM + L3 Nested VMRUN (`kvm_ring_runner eval` & `exec-ai`)](#workflow-4-4-ring-kvm--l3-nested-vmrun-kvm_ring_runner-eval--exec-ai)
    - [Workflow 5: Hardware Ring Isolation Fault Proofs (`kvm_ring_runner verify-isolation`)](#workflow-5-hardware-ring-isolation-fault-proofs-kvm_ring_runner-verify-isolation)
    - [Workflow 6: Unit & Full-Stack Verification (`test_gates_unit` & `test_full_stack.py`)](#workflow-6-unit--full-stack-verification-test_gates_unit--test_full_stackpy)
-   - [Workflow 7: Hardware-Gated Fireworks AI Advisory Bridge (`ai/fireworks_bridge.py`)](#workflow-7-hardware-gated-fireworks-ai-advisory-bridge-aifireworks_bridgepy)
-5. [Deployment, Unload & Security Boundaries](#5-deployment-unload--security-boundaries)
+   - [Workflow 7: Autonomous Closed-Loop Fireworks AI Bridge (`ai/fireworks_bridge.py`)](#workflow-7-autonomous-closed-loop-fireworks-ai-bridge-aifireworks_bridgepy)
+5. [Deployment, Unload & Hardware Boundaries](#5-deployment-unload--hardware-boundaries)
 
 ---
 
@@ -32,9 +32,10 @@ A hardware-enforced, multi-layer x86-64 systems architecture combining a **Host 
 
 ```text
 +-----------------------------------------------------------------------------------+
-| Remote Advisory Layer (HTTPS TLS)                                                 |
+| Remote AI Control & Verification Layer (HTTPS TLS)                                |
 |   Fireworks AI (accounts/fireworks/models/deepseek-v4p1-flash) / DeepSeek API     |
-|   Advisory-only; receives signed receipts, cannot modify gates or grant authority |
+|   Turn 1: Pre-Gate Synthesis (policy + x86-64 CPL=0/L3 code + SPSC gate batch)    |
+|   Turn 2: Post-Execution Silicon Telemetry Verification                           |
 +-----------------------------------------^-----------------------------------------+
                                           | JSON / TLS (ai/fireworks_bridge.py)
 +-----------------------------------------v-----------------------------------------+
@@ -46,29 +47,29 @@ A hardware-enforced, multi-layer x86-64 systems architecture combining a **Host 
 +--------------------+------------------+  +--------------+-------------------------+
 | L1 Host Ring-0 Kernel (CPL=0)         |  | L2 Bare-Metal 4-Ring Guest (2 MiB RAM) |
 |  kernel_decision_gates.ko             |  |                                        |
-|  - gate_main.c: v1 (64B), v2 (128B)   |  |  Ring 3 (CPL=3) 0x060000..0x068FFF     |
-|  - decision_gates_asm.S: x86-64 parity|  |    Canary heap, FD bitmap, SYSCALL     |
-|  - ring0_hw.c: CR0/CR4/EFER/PAT/GDT/  |  |      | int 0x92 (DPL=3)                |
-|    IDT/TR + per-CPU + 16-page verify  |  |      v                                 |
-|  - gate_mm.c: kmem_cache slabs +      |  |  Ring 2 (CPL=2) 0x030000..0x047FFF     |
-|    order-4 alloc_pages_exact SPSC ring|  |    U=1 sanitizer, 8-slot LRU bcache,   |
-|  - kvmaifs.c: /sys/kernel/kvmaifs     |  |    CRC32C, 2-phase WAL + fsck          |
-|    (magic 0x4B564149)                 |  |      | int 0x91 (DPL=2)                |
-+---------------------------------------+  |      v                                 |
-                                           |  Ring 1 (CPL=1) 0x020000..0x051FFF     |
-                                           |    16-slot FNV-MAC caps, TCB quantum,  |
-                                           |    512-PTE W^X & guard-page auditor    |
+|  - gate_main.c: v1 (64B), v2 (128B),  |  |  Ring 3 (CPL=3) 0x060000..0x068FFF     |
+|    DG_IOCTL_AI_POLICY (64B)           |  |    Canary heap, FD bitmap, SYSCALL     |
+|  - decision_gates_asm.S: x86-64 parity|  |      | int 0x92 (DPL=3)                |
+|  - ring0_hw.c: CR0/CR4/EFER/PAT/GDT/  |  |      v                                 |
+|    IDT/TR + per-CPU + 16-page verify  |  |  Ring 2 (CPL=2) 0x030000..0x047FFF     |
+|  - gate_mm.c: kmem_cache slabs +      |  |    U=1 sanitizer, 8-slot LRU bcache,   |
+|    order-4 SPSC ring + ai_policy state|  |    CRC32C, 2-phase WAL + fsck          |
+|  - kvmaifs.c: /sys/kernel/kvmaifs     |  |      | int 0x91 (DPL=2)                |
+|    (magic 0x4B564149, + ai_policy)    |  |      v                                 |
++---------------------------------------+  |  Ring 1 (CPL=1) 0x020000..0x051FFF     |
+                                           |    16-slot FNV-MAC caps + AI cap mint, |
+                                           |    TCB quantum, 512-PTE W^X auditor    |
                                            |      | int 0x90 (DPL=1)                |
                                            |      v                                 |
-                                           |  Ring 0 (CPL=0) 0x010000..0x01C000     |
-                                           |    GDT/TSS/IDT, SWAPGS/SYSCALL,        |
+                                           |  Ring 0 (CPL=0) 0x010000..0x102FFF     |
+                                           |    GDT/TSS/IDT (0x9E), SWAPGS/SYSCALL, |
                                            |    128-frame PMM, INVLPG, __ex_table,  |
                                            |    irqsave ticket lock, crc32q seal,   |
-                                           |    C == ASM 17-gate parity             |
+                                           |    C == ASM parity, AI exec @ CPL 0..3 |
                                            |      | VMRUN (VMCB@0x008000, NPT@0x9000)
                                            |      v                                 |
-                                           |  L3 Nested SVM Guest @ 0x070000        |
-                                           |    RDTSC + attestation -> VMMCALL 0x81 |
+                                           |  L3 Nested SVM Guest @ 0x070000/075000 |
+                                           |    Attestation + AI L3 -> VMMCALL 0x81 |
                                            +----------------------------------------+
                                                           ^
 +---------------------------------------------------------+-------------------------+
@@ -102,11 +103,13 @@ The L0 host runs on **AMD EPYC-Milan** silicon with hardware virtualization and 
   - `sizeof(struct dg_mm_info) == 64`
   - `sizeof(struct dg_nested_info) == 64`
   - `sizeof(struct dg_ring0_hw_info) == 128`
+  - `sizeof(struct dg_ai_policy) == 64`
   - `sizeof(struct dg_shm_slot) == 80`
   - `sizeof(struct dg_shm_ring) <= DG_SHM_BYTES` (65536 bytes)
-- **Dual-ABI Dispatch**:
+- **Dual-ABI Dispatch & Mutable AI Policy**:
   - `DG_IOCTL_EVAL` (`v1`, 64B): validates `abi == 1`, `reserved == 0`, `op < 18`, unused trailing `args[dg_argc[op]..7] == 0`, reads live `CS & 3` CPL via `kvmai_current_cpl()`, dispatches `dg_dispatch_c`, and increments per-CPU + global eval counters.
-  - `DG_IOCTL_EVAL_V2` (`v2`, 128B): brackets execution with `rdtsc_ordered()`, computes `dg_dispatch_c` and (when `DG_REQ_FLAG_VERIFY_ASM` is set for `op >= 1`) verifies bit-for-bit parity against `dg_dispatch_asm`, sets `DG_STATUS_ASM_PARITY`, hashes 14 words (`op`, `cpl`, `args[0..7]`, `out[0..3]`) via FNV-1a 64-bit (`dg_fnv1a64_words`), increments per-FD `session_seq`, checks `DG_STATUS_NESTED_CAPABLE`, and records an audit entry when `DG_REQ_FLAG_RECORD_AUDIT` is set.
+  - `DG_IOCTL_EVAL_V2` (`v2`, 128B): brackets execution with `rdtsc_ordered()`, computes `dg_dispatch_c` and (when `DG_REQ_FLAG_VERIFY_ASM` is set for `op >= 1`) verifies bit-for-bit parity against `dg_dispatch_asm`, sets `DG_STATUS_ASM_PARITY`, hashes 14 words (`op`, `cpl`, `args[0..7]`, `out[0..3]`) via FNV-1a 64-bit (`dg_fnv1a64_words`), increments per-FD `session_seq`, checks `DG_STATUS_NESTED_CAPABLE`, reports `DG_FEAT_AI_AUTONOMOUS` in `DG_OP_INFO`, and records an audit entry when `DG_REQ_FLAG_RECORD_AUDIT` is set.
+  - `DG_IOCTL_AI_POLICY` (`struct dg_ai_policy`, 64B): reads (`DG_AI_POLICY_READ`) or mutates (`DG_AI_POLICY_WRITE`) Ring-0's spinlock-protected `kvmai_ai_policy` (`authority_mask`, `escalated_cpl`, `cap_rights`, `gate_override_op`, `ai_model_tag`, `last_exec_rax`), incrementing `policy_seq` and stamping `last_mutation_tsc` via `rdtsc_ordered()`.
 - **Hardened x86-64 Assembly ([`kernel/arch/x86/decision_gates_asm.S`](kernel/arch/x86/decision_gates_asm.S))**:
   - Implements all 17 scalar gates (`ops 1..17`) in pure x86-64 assembly (`dg_dispatch_asm(%edi=op, %rsi=args, %rdx=out)`).
   - Under `__KERNEL__`, wraps functions with `SYM_FUNC_START` / `SYM_FUNC_END` and returns via `RET` (`<linux/linkage.h>`, `<asm/nospec-branch.h>`), ensuring full **IBT**, **RETHUNK**, **SLS**, **OBJTOOL**, and **ORC** compliance on Linux 6.12+. Compiles cleanly for userspace and freestanding L2 Ring-0 builds (`!__KERNEL__`) with `.note.GNU-stack`.
@@ -130,15 +133,16 @@ The L0 host runs on **AMD EPYC-Milan** silicon with hardware virtualization and 
 
 #### 4. `kvmaifs` Kernel VFS ([`kernel/fs/kvmaifs.c`](kernel/fs/kvmaifs.c))
 - Registers filesystem `"kvmaifs"` (`KVMAIFS_MAGIC = 0x4B564149`, `"KVAI"`) using `fs_context` (`get_tree_nodev` + `simple_fill_super`) and creates mountpoint `/sys/kernel/kvmaifs` via `sysfs_create_mount_point(kernel_kobj, "kvmaifs")`.
-- Exposes 8 files (starting at index 2 in `kvmaifs_files[]` so root inode 1 is preserved):
-  - `status` (`0444`): module metadata, ABI versions, op count, `ring0_cpl`, feature flags, `total_evals`, `cpu_vendor`, `hv_signature`, `kvm_guest`, `nested_capable`, `virt_flags`.
+- Exposes 9 files (starting at index 2 in `kvmaifs_files[]` so root inode 1 is preserved):
+  - `status` (`0444`): module metadata, ABI versions, op count, `ring0_cpl`, feature flags (`0x0000007f`, including `ai_autonomous`), `total_evals`, `cpu_vendor`, `hv_signature`, `kvm_guest`, `nested_capable`, `virt_flags`.
   - `mm_stats` (`0444`): slab cache sizes/counts, `shm_order`, `shm_bytes`, `shm_slots`, `active_sessions`, `total_alloc_pages`, `ring_submissions`, `total_evals`.
   - `gates` (`0444`): tab-separated table of all 18 gates (`id`, `argc`, `name`).
   - `audit_ring` (`0444`): up to 256 Ring-0 audit entries (`seq`, `op`, `cpl`, `inode`, `status`, `parity`, `tsc_cycles`, `receipt_hash`, `out0..out3`).
   - `ring_topology` (`0444`): end-to-end `L1 -> L2 -> L3` architectural summary.
   - `nested_virt` (`0444`): decoded CPUID + `MSR_EFER` nested virtualization capabilities and `max_asid`.
   - `ring0_hw` (`0444`): decoded `CR0`/`CR4`/`EFER` bit flags, `PAT` MSR, `GDTR`/`IDTR`/`TR`, `tsc_khz_est`, and per-CPU evaluation counts.
-  - `control` (`0644`): `CAP_SYS_ADMIN`-gated write interface accepting `reset_stats` and `clear_audit`.
+  - `ai_policy` (`0644`): reads live `kvmai_format_ai_policy()` (`abi`, `authority_mask`, `escalated_cpl`, `cap_rights`, `gate_override_op`, `policy_seq`, `ai_model_tag`, `last_exec_rax`, `last_mutation_tsc`); `CAP_SYS_ADMIN`-gated write accepts `"authority_mask,escalated_cpl,cap_rights"` or `"reset"`.
+  - `control` (`0644`): `CAP_SYS_ADMIN`-gated write interface accepting `reset_stats`, `clear_audit`, and `clear_ai_policy`.
 
 ---
 
@@ -184,8 +188,10 @@ The userspace VMM ([`kvm/kvm_ring_runner.c`](kvm/kvm_ring_runner.c) & [`kvm/kvm_
 | `0x070000..0x070FFF` | `L3_TEXT_ADDR` | `P=1, W=0, U=0, NX=0` | L3 nested guest entry (`l3_guest_entry`) |
 | `0x071000..0x071FFF` | `L3_MAILBOX_ADDR` | `P=1, W=1, U=0, NX=1` | `struct l3_nested_mailbox` (`magic = 0x4C334D42`, `"L3MB"`) |
 | `0x072000..0x073FFF` | `L3_STACK_BOT..TOP` | `P=1, W=1, U=0, NX=1` | L3 nested guest stack (`0x074000`) |
+| `0x075000..0x075FFF` | `VMM_AI_L3_ADDR` | `P=1, W=1, U=0, NX=1` init; `R-X` during L3 exec | AI L3 SVM payload (`0x075000`) + `VMMCALL` wrapper (`0x075F00`) |
 | `0x080000..0x0FFFFF` | `PMM_POOL_BASE` | `P=1, W=1, U=0, NX=1` | 128 × 4 KiB PMM physical frames (`512 KiB`) |
 | `0x100000` | `VMM_DYN_BASE` | `P=0` initially | Dynamic runtime PTE mapping + `INVLPG` + `CR0.WP` `__ex_table` target |
+| `0x102000..0x102FFF` | `VMM_AI_EXEC_ADDR` | `P=0` initially | Dynamic PMM-backed AI machine-code (`0x102000`) + trampoline (`0x102F00`), remapped strict `R-X` (`U=1` iff `target_cpl==3`) + `INVLPG` |
 
 #### Self-Hosted GDT (`0x005000`, `GDT_LIMIT = 0x6F`) & IDT (`0x006000`)
 
@@ -203,6 +209,7 @@ The userspace VMM ([`kvm/kvm_ring_runner.c`](kvm/kvm_ring_runner.c) & [`kvm/kvm_
   - `0x92` (`GATE_VEC_R3_TO_R2`): `DPL=3`, type `0xEE`, target `RING2_CS:ring2_gate_entry`.
   - `0x91` (`GATE_VEC_R2_TO_R1`): `DPL=2`, type `0xCE`, target `RING1_CS:ring1_gate_entry`.
   - `0x90` (`GATE_VEC_R1_TO_R0`): `DPL=1`, type `0xAE`, target `RING0_CS:ring0_gate_entry`.
+  - `0x9E` (`GATE_VEC_AI_RET`): `DPL=3`, type `0xEE`, target `RING0_CS:ring0_ai_ret_gate` (captures `RAX`, `RDX`, and `CS & 3` after AI trampoline execution at `CPL=1/2/3`).
   - `0x9F` (`GATE_VEC_R3_EXIT`): `DPL=3`, type `0xEE`, target `RING0_CS:ring0_exit_gate` (`outb $KVM_PORT_DONE` `0xF4` + `hlt`).
 
 #### Privilege-Ring Subsystems
@@ -210,7 +217,8 @@ The userspace VMM ([`kvm/kvm_ring_runner.c`](kvm/kvm_ring_runner.c) & [`kvm/kvm_
 1. **Ring 3 (`CPL=3` — [`rings/ring3/`](rings/ring3/))**:
    - **`ring3_ulib.c`**: Initializes the canary-protected user heap at `0x067000..0x068FFF` (`R3_HEAP_CANARY = 0xC0DEC0DE` in header and footer), sets `fd_bitmap = 0x7U` (3 open FDs: stdin, stdout, ring_ctl), exercises `r3_malloc(128)`, `r3_malloc(256)`, `r3_free(p1)` (leaving `heap_alloc_bytes == 256`), and validates every block canary (`heap_canary_ok == 1`).
    - **Fast `SYSCALL`**: `r3_fast_syscall(1, 0x42)` executes `syscall` into `MSR_LSTAR` (`ring0_syscall_entry` → `SWAPGS` → `ring0_fast_syscall` → `SWAPGS` → `SYSRETQ` to `CS=0x6B`/`SS=0x63`), returning `(cr0 & 0xFFFF) | (free_frames << 32) = 0x8000000033`.
-   - **Isolation Fault Modes (`RING_TEST_*`)**:
+   - **Execution & Fault Modes (`RING_TEST_*`)**:
+     - `RING_TEST_EVAL (0)` & `RING_TEST_AI_EXEC (5)`: execute `r3_ulib` + hop `0` (`CPL=3`), `ring3_call_ring2()`, hop `6` (`CPL=3`), and `ring3_exit_done()`. Under `RING_TEST_AI_EXEC`, `mb->ai_req` requests privilege escalation and native machine-code execution (`<= 256 B` at `VMM_AI_EXEC_ADDR`, `<= 128 B` at `VMM_AI_L3_ADDR`).
      - `RING_TEST_ILLEGAL_GATE (1)`: executes `int $0x90` (`DPL=1`) from `CPL=3` → traps `#GP` (vector `13`).
      - `RING_TEST_ILLEGAL_SUPERVISOR_READ (2)`: reads `RINGFS_BASE_ADDR` (`0x040000`, `U=0`) from `CPL=3` → traps `#PF` (vector `14`, `CR2=0x040000`).
      - `RING_TEST_PRIVILEGED_INSN (3)`: executes `cli` from `CPL=3` (`IOPL=0`) → traps `#GP` (vector `13`).
@@ -220,16 +228,18 @@ The userspace VMM ([`kvm/kvm_ring_runner.c`](kvm/kvm_ring_runner.c) & [`kvm/kvm_
 2. **Ring 2 (`CPL=2` — [`rings/ring2/`](rings/ring2/))**:
    - **`ring2_entry.S`**: Restores `SS=DS=ES=RING2_DS` (required on x86-64 inter-ring interrupt where hardware zeros `SS`) and preserves all 15 GPRs before calling `ring2_service()`.
    - **`r2_validate_user_range(0x062000, sizeof(struct ring3_mailbox))`**: Walks `PML4 → PDPT → PD → PT` verifying `P=1 | U=1 | W=1` across every page of the user pointer.
+   - **AI Payload Forwarding**: Copies `mb->ai_req` (424B) into `sf->ai_req` on entry and copies `sf->ai_exec` (64B) back into `mb->ai_exec` on unwind.
    - **`RingFS` & 8-Slot LRU `bcache` (`ring2_bcache_fs.c`)**: Runs `dg_fs_quota_gate_c` (op `14`), allocates a 512B block via `r2_alloc_data_block` bitmap, writes/verifies hot cache hit in the 8-slot LRU `bcache` (`bcache_misses=1, bcache_hits=1, bcache_flushes=1`), computes Castagnoli `CRC32C` (`0x82F63B78`), stages **2-phase WAL** (`WAL_PREPARE=1`), transitions to Ring 1 via `int $0x91`, and on unwind performs `WAL_COMMIT=2` + `r2_wal_commit_and_fsck` (`fsck_ok=1`).
 
 3. **Ring 1 (`CPL=1` — [`rings/ring1/`](rings/ring1/))**:
-   - **`ring1_capabilities.c`**: Maintains a 16-slot capability table (`R1_CAP_SLOTS=16`) authenticated with keyed 64-bit FNV-1a MAC (`R1_CAP_KEY_LO=0x9E3779B9`, `R1_CAP_KEY_HI=0x7F4A7C15`). Verifies `cap_id=1` (`rights=0x1F`) and attenuates requested rights (`0x0F`) before delegating to Ring 0.
-   - **`ring1_sched_vm.c`**: Tracks `struct r1_tcb` (`pid=1001`, `quantum_rem=16` → `15`, RDTSC residency) and scans all 512 PTEs in `PT_ADDR` (`ring1_audit_page_tables`), counting `pte_guard_pages` (`329` unmapped `P=0` pages), confirming `pte_wx_violations == 0` (no `W=1 && NX=0` page), and computing `mmu_layout_digest`.
+   - **`ring1_capabilities.c`**: Maintains a 16-slot capability table (`R1_CAP_SLOTS=16`) authenticated with keyed 64-bit FNV-1a MAC (`R1_CAP_KEY_LO=0x9E3779B9`, `R1_CAP_KEY_HI=0x7F4A7C15`). Verifies `cap_id=1` (`rights=0x1F`) and attenuates requested rights (`0x0F`) for standard gates; when `sf->ai_req.enabled`, `ring1_cap_escalate_ai(requested_caps)` mints slot 1 (`cap_id=2`, `epoch=2`, keyed FNV-MAC) and records `sf->ai_exec.cap_minted_rights`.
+   - **`ring1_sched_vm.c`**: Tracks `struct r1_tcb` (`pid=1001`, `quantum_rem=16` → `15`, RDTSC residency) and scans all 512 PTEs in `PT_ADDR` (`ring1_audit_page_tables`), counting `pte_guard_pages` (`328`–`329` unmapped `P=0` pages), confirming `pte_wx_violations == 0` (no `W=1 && NX=0` page), and computing `mmu_layout_digest`.
    - **`ring1_supervisor.c`**: Evaluates `dg_ring_transition_c` (op `15`) for `2→1` (`0x91`) and `1→0` (`0x90`), signs `ring1_policy_digest`, records hop `2` (`CPL=1`), calls `int $0x90`, and records hop `4` (`CPL=1`) on unwind.
 
 4. **Ring 0 (`CPL=0` — [`rings/ring0/`](rings/ring0/))**:
-   - **`ring0_kernel.c`**: Initializes `MSR_GS_BASE=0`, `MSR_KERNEL_GS_BASE=0x00D000`, `MSR_STAR` with `((USER32_DUMMY_CS | 3U) << 48) | (RING0_CS << 32)` (`0x5B` in bits 63:48 so `SYSRETQ` loads `SS=0x63` `RPL=3` matching `CS=0x6B` `RPL=3` across subsequent `int $0x92 -> iretq`), `MSR_LSTAR`, `MSR_SFMASK=0x4700`, enables `EFER.SCE`, and initializes the 128-frame PMM.
+   - **`ring0_kernel.c` & `ring0_entry.S`**: Initializes `MSR_GS_BASE=0`, `MSR_KERNEL_GS_BASE=0x00D000`, `MSR_STAR` with `((USER32_DUMMY_CS | 3U) << 48) | (RING0_CS << 32)` (`0x5B` in bits 63:48 so `SYSRETQ` loads `SS=0x63` `RPL=3` matching `CS=0x6B` `RPL=3` across subsequent `int $0x92 -> iretq`), `MSR_LSTAR`, `MSR_SFMASK=0x4700`, enables `EFER.SCE`, and initializes the 128-frame PMM.
    - **`ring0_pmm_mmu.c`**: Acquires `ring0_irqsave_lock` (`pushfq; cli;` + ticket spinlock), exercises `ring0_pmm_alloc_frame` (`0x080000`), maps `VMM_DYN_BASE` (`0x100000`) `W=1, NX=1` (`invlpg` #1), remaps read-only `W=0, NX=1` (`invlpg` #2), executes `ring0_test_wp_write` under `CR0.WP=1` which triggers `#PF(14)` caught by `__ex_table` (`ring0_try_extable` increments `wp_extable_caught` and patches `RIP` to fixup label `2:`), unmaps `0x100000` (`invlpg` #3), and frees the frame back to PMM (`pmm_free_frames == 128`).
+   - **Native AI Execution (`ring0_service` + `ring0_exec_at_cpl`)**: When `sf->ai_req.enabled`, allocates a PMM frame, maps `VMM_AI_EXEC_ADDR` (`0x102000`) `W=1, NX=1` (`U=1` iff `target_cpl==3`), copies `code`, writes the 7-byte trampoline at `0x102F00` (`E8 FB F0 FF FF` = `call 0x102000`; `CD 9E` = `int $0x9E`), remaps strictly `W=0, NX=0` (`R-X`) + `INVLPG`, and calls `ring0_exec_at_cpl()`. At `target_cpl == 0`, calls `0x102000` directly at `CPL=0`; at `target_cpl` in `{1, 2, 3}`, drops via `iretq` to the target ring stack (`0x026800` / `0x036800` / `0x065800`) and returns via `GATE_VEC_AI_RET` (`0x9E`) capturing `ret_rax`, `ret_rdx`, `executed_at_cpl`, and `exec_tsc_cycles`, then unmaps and frees the PMM frame.
    - **Parity & Hardware Seal (`ring0_hw_audit.c`)**: Evaluates `dg_dispatch_c` and `dg_dispatch_asm` (`asm_parity == 1`), computes 16-word `ring0_receipt_hash`, seals receipt + `CR0 ^ CR3 ^ EFER` using x86 `crc32q` (`CPUID.1:ECX[20]`, with Castagnoli fallback), and records hop `3` (`CPL=0`).
 
 ---
@@ -245,6 +255,7 @@ Executed by `nested_svm_execute()` ([`rings/ring0/nested_svm.c`](rings/ring0/nes
    - **Save Area (`+0x400`)**: 64-bit `CPL=0` long mode (`EFER = SVME|LME|LMA|NXE|SCE`, `CR4 = PAE|PGE`, `CR3 = 0x001000`, `CR0 = 0x80010033`), `GDTR` limit `GDT_LIMIT` (`0x6F`), `RIP = l3_guest_entry` (`0x070000`), `RSP = 0x074000`, `RAX = ring0_receipt_hash`, `G_PAT = 0x0007040600070406`.
 4. Allocates a temporary PMM `host_vmcb` frame, executes `vmsave %host; vmload %guest; vmrun %guest; vmsave %guest; vmload %host`, reloads `gdtr_desc` (`GDT_LIMIT = 0x6F`), frees `host_vmcb`, and restores `MSR_KERNEL_GS_BASE`.
 5. **L3 Guest (`l3_guest_entry` at `0x070000`)**: Reads `RDTSC`, mixes `input_seed` (`RAX`) with `"L3VMRUN!"` (`0x4C33564D52554E21`) and FNV prime `0x100000001b3`, writes `struct l3_nested_mailbox` (`magic = 0x4C334D42`, `executed = 1`) at `0x071000`, and executes `vmmcall` (`#VMEXIT 0x81`).
+6. **AI Nested L3 Execution (`nested_svm_execute_ai`)**: When `sf->ai_req.run_l3_payload` is set, maps `VMM_AI_L3_ADDR` (`0x075000`) `W=1, NX=1`, copies `l3_code` (`<= 128 B`), builds a wrapper at `0x075F00` (`movabs ret_rax, %rdi; movabs initial_rsi, %rsi; call 0x075000; movq %rax, 24(%r9); movl $1, 4(%r9); vmmcall`), remaps `0x075000` strictly `W=0, NX=0` (`R-X`) + `INVLPG`, launches L3 via `svm_launch_l3` with `VMCB.save.rip = 0x075F00`, and records `l3_ai_executed = 1`, `l3_vmexit_code = 129`, and `l3_ret_rax`.
 
 ---
 
@@ -307,7 +318,7 @@ linux-kvm-ai-api/
 
 | ID | CLI / `kvmaifs` Name | `argc` | C Function (`include/core/decision_gates.h`) | Outputs (`out[0..3]`) / Semantics |
 |---|---|---|---|---|
-| `0` | `info` | `0` | `DG_OP_INFO` | `v1`: `[1, 17, 0, 0]`; `v2`: `[2, 17, 0x3F (features), 18]`; KVM L2: `[2, 17, 0x33, CPL]`. |
+| `0` | `info` | `0` | `DG_OP_INFO` | `v1`: `[1, 17, 0, 0]`; `v2`: `[2, 17, 0x7F (features), 18]`; KVM L2: `[2, 17, 0x33, CPL]`. |
 | `1` | `build-queue` | `5` | `dg_build_queue_c` | `(expected, present, changed, attempted, verified)` → `[missing, dirty, all_clean, first_lane_or_32]`. |
 | `2` | `output-span` | `5` | `dg_output_span_c` | `(bytes, start, width, token, length)` → `[token, token+length, 0, 0]` bounded by `120000`/`4096`/`512`, or `0`. |
 | `3` | `workflow-admission` | `3` | `dg_workflow_admission_c` | `(flags, candidates, technical)` → `1` (`BOUNDARY`), `2` (`PROGRESS`), or `0`. |
@@ -335,11 +346,13 @@ linux-kvm-ai-api/
   - `DG_IOCTL_RING_KICK`: `_IOWR('L', 0x43, __u32)`
   - `DG_IOCTL_NESTED_INFO`: `_IOR('L', 0x44, struct dg_nested_info)`
   - `DG_IOCTL_RING0_HW`: `_IOR('L', 0x45, struct dg_ring0_hw_info)`
+  - `DG_IOCTL_AI_POLICY`: `_IOWR('L', 0x46, struct dg_ai_policy)`
 
 - **Flags & Status Bits**:
   - Request v2 / Slot `flags`: `DG_REQ_FLAG_VERIFY_ASM` (`0x1`), `DG_REQ_FLAG_RECORD_AUDIT` (`0x2`).
+  - Policy commands: `DG_AI_POLICY_READ` (`0`), `DG_AI_POLICY_WRITE` (`1`).
   - Reply `status`: `DG_STATUS_OK` (`0x1`), `DG_STATUS_ASM_PARITY` (`0x2`), `DG_STATUS_AUDIT_LOGGED` (`0x4`), `DG_STATUS_NESTED_CAPABLE` (`0x8`).
-  - Feature mask (`0x3F`): `DG_FEAT_SCALAR_V1` (`0x01`) | `DG_FEAT_ASM_X86_64` (`0x02`) | `DG_FEAT_MMAP_SPSC_RING` (`0x04`) | `DG_FEAT_KVMAIFS` (`0x08`) | `DG_FEAT_EXTENDED_GATES` (`0x10`) | `DG_FEAT_NESTED_VIRT` (`0x20`).
+  - Feature mask (`0x7F`): `DG_FEAT_SCALAR_V1` (`0x01`) | `DG_FEAT_ASM_X86_64` (`0x02`) | `DG_FEAT_MMAP_SPSC_RING` (`0x04`) | `DG_FEAT_KVMAIFS` (`0x08`) | `DG_FEAT_EXTENDED_GATES` (`0x10`) | `DG_FEAT_NESTED_VIRT` (`0x20`) | `DG_FEAT_AI_AUTONOMOUS` (`0x40`).
   - `virt_flags`: `DG_VIRT_HYPERVISOR` (`0x01`), `DG_VIRT_SVM` (`0x02`), `DG_VIRT_VMX` (`0x04`), `DG_VIRT_NPT_EPT` (`0x08`), `DG_VIRT_NRIPS` (`0x10`), `DG_VIRT_VMMCALL` (`0x20`).
 
 - **Fixed-Width Struct Layouts (Zero Pointers, Zero Arch-Dependent Padding)**:
@@ -351,8 +364,11 @@ linux-kvm-ai-api/
 | `dg_mm_info` | `64 B` | `=2I7Q` | `abi`, `shm_order`, `shm_bytes`, `active_sessions`, `total_alloc_pages`, `slab_session_objs`, `slab_audit_objs`, `ring_submissions`, `reserved` |
 | `dg_nested_info` | `64 B` | `=4I16s16s2Q` | `abi`, `virt_flags`, `max_asid`, `cpl`, `hv_signature[16]`, `cpu_vendor[16]`, `efer_snapshot`, `reserved` |
 | `dg_ring0_hw_info` | `128 B` | `=4I4Q2I2Q2I6Q` | `abi`, `cpu_id`, `cpl`, `tr_selector`, `cr0`, `cr4`, `efer`, `pat_msr`, `gdtr_limit`, `idtr_limit`, `shm_pfn_base`, `shm_pte_flags`, `shm_pages_verified`, `irqs_enabled`, `tsc_khz_est`, `percpu_evals`, `reserved[4]` |
+| `dg_ai_policy` | `64 B` | `=6I5Q` | `abi`, `cmd`, `authority_mask`, `escalated_cpl`, `cap_rights`, `gate_override_op`, `policy_seq`, `ai_model_tag`, `last_exec_rax`, `last_mutation_tsc`, `reserved` |
 | `dg_shm_slot` | `80 B` | `=16I2Q` | `op`, `flags`, `args[8]`, `out[4]`, `cpl`, `status`, `tsc_cycles`, `receipt_hash` |
 | `dg_shm_ring` | `5184 B` (`<= 64 KiB`) | `=4I6Q` hdr (`64B`) + `64 * 80B` | `magic` (`0x4B564D41`), `capacity` (`64`), `head`, `tail`, `produced_total`, `consumed_total`, `last_tsc`, `reserved[3]`, `slots[64]` |
+| `ai_exec_request` (L2/L3) | `424 B` | — | `enabled`, `target_cpl`, `requested_caps`, `run_l3_payload`, `code_len`, `l3_code_len`, `initial_rdi`, `initial_rsi`, `code[256]`, `l3_code[128]` |
+| `ai_exec_telemetry` (L2/L3) | `64 B` | — | `executed`, `escalated_from_cpl`, `executed_at_cpl`, `cap_minted_rights`, `ret_rax`, `ret_rdx`, `exec_tsc_cycles`, `exec_va`, `l3_ai_executed`, `l3_vmexit_code`, `l3_ret_rax` |
 
 ---
 
@@ -623,6 +639,31 @@ python3 ai/kernel_client.py ring-batch
 ]
 ```
 
+#### 2e. `ai-policy` — Read / Mutate Ring-0 `DG_IOCTL_AI_POLICY`
+
+**Input / Girdi**
+```sh
+python3 ai/kernel_client.py ai-policy
+# Or mutate Ring-0 policy state:
+# python3 ai/kernel_client.py ai-policy --set --authority-mask 0xffffffff --escalated-cpl 0 --cap-rights 0xffffffff --gate-override-op 17
+```
+
+**Output / Çıktı** *(observed on `sandbox-01` after live autonomous turn)*
+```json
+{
+  "abi": 2,
+  "cmd": 0,
+  "authority_mask": 4294967295,
+  "escalated_cpl": 0,
+  "cap_rights": 4294967295,
+  "gate_override_op": 17,
+  "policy_seq": 11,
+  "ai_model_tag": 1146312244,
+  "last_exec_rax": 2147549235,
+  "last_mutation_tsc": 138885480422940
+}
+```
+
 ---
 
 ### Workflow 3: `kvmaifs` Kernel VFS (`/sys/kernel/kvmaifs`)
@@ -633,6 +674,7 @@ sudo insmod ./kernel_decision_gates.ko
 sudo mount -t kvmaifs none /sys/kernel/kvmaifs
 
 cat /sys/kernel/kvmaifs/status
+cat /sys/kernel/kvmaifs/ai_policy
 cat /sys/kernel/kvmaifs/mm_stats
 cat /sys/kernel/kvmaifs/nested_virt
 cat /sys/kernel/kvmaifs/ring0_hw
@@ -640,9 +682,12 @@ cat /sys/kernel/kvmaifs/ring_topology
 cat /sys/kernel/kvmaifs/audit_ring
 cat /sys/kernel/kvmaifs/gates
 
-# CAP_SYS_ADMIN-gated control writes:
+# CAP_SYS_ADMIN-gated control & policy writes:
+echo "0xff,0,0xff" | sudo tee /sys/kernel/kvmaifs/ai_policy
+echo reset | sudo tee /sys/kernel/kvmaifs/ai_policy
 echo reset_stats | sudo tee /sys/kernel/kvmaifs/control
 echo clear_audit | sudo tee /sys/kernel/kvmaifs/control
+echo clear_ai_policy | sudo tee /sys/kernel/kvmaifs/control
 ```
 
 #### Output / Çıktı
@@ -654,14 +699,27 @@ abi_v1: 1
 abi_v2: 2
 op_count: 18
 ring0_cpl: 0
-features_hex: 0x0000003f
-features: scalar_v1 asm_x86_64 mmap_spsc_ring kvmaifs extended_gates nested_virt
-total_evals: 35
+features_hex: 0x0000007f
+features: scalar_v1 asm_x86_64 mmap_spsc_ring kvmaifs extended_gates nested_virt ai_autonomous
+total_evals: 96
 cpu_vendor: AuthenticAMD
 hv_signature: KVMKVMKVM
 kvm_guest: yes
 nested_capable: yes
 virt_flags: 0x0000003b
+```
+
+- **`/sys/kernel/kvmaifs/ai_policy`**:
+```text
+abi: 2
+authority_mask: 0xffffffff
+escalated_cpl: 0
+cap_rights: 0xffffffff
+gate_override_op: 17
+policy_seq: 11
+ai_model_tag: 0x0000000044535634
+last_exec_rax: 0x0000000080010033
+last_mutation_tsc: 138885480422940
 ```
 
 - **`/sys/kernel/kvmaifs/mm_stats`**:
@@ -757,13 +815,15 @@ kvm_l3_nested: L3@0x070000 mailbox@0x071000 -> VMMCALL #VMEXIT(0x81) -> L2 Ring 
 17	5	nested-virt-gate
 ```
 
-- **`/sys/kernel/kvmaifs/control`** (`read` shows `commands: reset_stats clear_audit`; non-root `write` returns `-EPERM`).
+- **`/sys/kernel/kvmaifs/control`** (`read` shows `commands: reset_stats clear_audit clear_ai_policy`; non-root `write` returns `-EPERM`).
 
 ---
 
-### Workflow 4: 4-Ring KVM + L3 Nested VMRUN (`kvm_ring_runner eval`)
+### Workflow 4: 4-Ring KVM + L3 Nested VMRUN (`kvm_ring_runner eval` & `exec-ai`)
 
-#### Input / Girdi
+#### 4a. `eval` — 7-Hop Ring Traversal + C/ASM Parity + L3 Nested `VMRUN`
+
+**Input / Girdi**
 ```sh
 ./build/kvm_ring_runner eval 5 0x001 0 0x003 0x001
 ```
@@ -847,6 +907,90 @@ kvm_l3_nested: L3@0x070000 mailbox@0x071000 -> VMMCALL #VMEXIT(0x81) -> L2 Ring 
     "vmrun_tsc_cycles": 1768520,
     "l3_attestation_hash": "0xbc2819fa549bb244",
     "l3_rip_after_exit": "0x70062"
+  },
+  "ai_exec": {
+    "executed": 0,
+    "escalated_from_cpl": 0,
+    "executed_at_cpl": 0,
+    "cap_minted_rights": 0,
+    "ret_rax": "0x0",
+    "ret_rdx": "0x0",
+    "exec_tsc_cycles": 0,
+    "exec_va": "0x0",
+    "l3_ai_executed": 0,
+    "l3_vmexit_code": 0,
+    "l3_ret_rax": "0x0"
+  }
+}
+```
+
+#### 4b. `exec-ai` — Ring 3→0 Privilege Escalation vs `CPL=3` `#GP(13)` Proof
+
+Executing `0f20c04831f8c3` (`mov %cr0, %rax; xor %rdi, %rax; ret` with `rdi=0x1234=4660`, `rsi=0x56=86`) plus L3 SVM payload `488d0437c3` (`lea (%rdi,%rsi), %rax; ret`) escalated to `CPL=0` succeeds and chains `ret_rax` into L3 `VMRUN`, whereas running `0f20c0c3` (`mov %cr0, %rax; ret`) at `target_cpl=3` triggers a hardware `#GP` (vector `13`).
+
+**Input / Girdi (Ring 3→0 Escalation + L3 SVM Payload)**
+```sh
+./build/kvm_ring_runner exec-ai 0 255 0f20c04831f8c3 4660 86 488d0437c3
+```
+
+**Output / Çıktı (`sandbox-01`)**
+```json
+{
+  "op": 0,
+  "status": 11,
+  "faulted": false,
+  "cpl_hops": [3, 2, 1, 0, 1, 2, 3],
+  "nested_l3": {
+    "nested_executed": 1,
+    "virt_vendor": 1,
+    "npt_enabled": 1,
+    "guest_asid": 1,
+    "vmexit_code": 129
+  },
+  "ai_exec": {
+    "executed": 1,
+    "escalated_from_cpl": 3,
+    "executed_at_cpl": 0,
+    "cap_minted_rights": 255,
+    "ret_rax": "0x80011207",
+    "ret_rdx": "0x0",
+    "exec_tsc_cycles": 380,
+    "exec_va": "0x102000",
+    "l3_ai_executed": 1,
+    "l3_vmexit_code": 129,
+    "l3_ret_rax": "0x8001125d"
+  }
+}
+```
+
+**Input / Girdi (Same Privileged `mov %cr0, %rax; ret` Forced at `CPL=3`)**
+```sh
+./build/kvm_ring_runner exec-ai 3 1 0f20c0c3
+```
+
+**Output / Çıktı (`sandbox-01`)**
+```json
+{
+  "op": 0,
+  "status": 4093706253,
+  "faulted": true,
+  "fault_vector": 13,
+  "fault_error_code": 0,
+  "fault_rip": "0x102000",
+  "fault_cr2": "0x0",
+  "cpl_hops": [3, 2, 1, 0],
+  "ai_exec": {
+    "executed": 0,
+    "escalated_from_cpl": 0,
+    "executed_at_cpl": 0,
+    "cap_minted_rights": 0,
+    "ret_rax": "0x0",
+    "ret_rdx": "0x0",
+    "exec_tsc_cycles": 0,
+    "exec_va": "0x0",
+    "l3_ai_executed": 0,
+    "l3_vmexit_code": 0,
+    "l3_ret_rax": "0x0"
   }
 }
 ```
@@ -911,7 +1055,7 @@ python3 tests/test_full_stack.py --require-kmod
 ```
 *(Use `make test` or `python3 tests/test_full_stack.py --skip-kmod` if running without loading the host kernel module.)*
 
-#### Output / Çıktı
+#### Output / Çıktı (`sandbox-01` 7/7 Suites)
 ```text
 PASS: 8576 checks across ops 1..17 (C == ASM bit-for-bit + FNV-1a)
 [PASS] ABI struct sizes and Python decoders
@@ -919,114 +1063,129 @@ PASS: 8576 checks across ops 1..17 (C == ASM bit-for-bit + FNV-1a)
 [PASS] build/test_gates_unit: PASS: 8576 checks across ops 1..17 (C == ASM bit-for-bit + FNV-1a)
 [PASS] /dev/kernel_decision_gates (v1, v2 18-op parity, mm_info, nested_info, mmap ring) & kvmaifs
 [PASS] build/kvm_ring_runner eval (6 ops, r0..r3 + L3 VMRUN) & verify-isolation (4 fault proofs)
-[PASS] ai/fireworks_bridge.py --kernel-only
+[PASS] kvm_ring_runner exec-ai (CPL=0 + L3 success vs CPL=3 #GP(13) trap)
+[PASS] ai/fireworks_bridge.py --kernel-only (autonomous + advisory)
 ALL FULL-STACK CHECKS PASSED
 ```
 
 ---
 
-### Workflow 7: Hardware-Gated Fireworks AI Advisory Bridge (`ai/fireworks_bridge.py`)
+### Workflow 7: Autonomous Closed-Loop Fireworks AI Bridge (`ai/fireworks_bridge.py`)
 
-`ai/fireworks_bridge.py` enforces a 6-step local hardware pipeline before issuing any HTTPS request:
-1. `require_kvm()` (`/dev/kvm` API v12 + empty VM + nested virt check).
-2. `evaluate_kvm_4ring()` (4-ring `CPL 3→2→1→0→1→2→3` + L3 nested `VMRUN` `#VMEXIT 0x81`).
-3. Host Ring-0 `evaluate_v2()` verifying `Host out == KVM c_out` and `asm_parity == True`.
-4. Host Ring-0 `nested-virt-gate` (op `17`) admission.
-5. Host Ring-0 `ai-context-budget` (op `16`) admission, output token clamp (default `--max-tokens 8192`, hard ceiling `<= 32768`), and `reasoning_effort` selection (`low`/`high`/`max`, or `none` with `--no-thinking`).
-6. `get_ring0_hw_info()` + `/sys/kernel/kvmaifs/{status,mm_stats,nested_virt,ring0_hw}` snapshot.
+`ai/fireworks_bridge.py` defaults to `--mode autonomous` (with `--mode advisory` retained as an optional legacy switch):
 
-#### 7a. Offline Kernel-Only Proof (`--kernel-only`, No API Key Required)
+- **Autonomous Mode (`--mode autonomous`, Default — No Pre-Gate Requirement)**:
+  1. **Turn 1 (Pre-Gate Synthesis)**: Reads live `ring0_hw`, `nested_info`, and `current_ai_policy`, and sends the task to Fireworks AI (`accounts/fireworks/models/deepseek-v4p1-flash`, default `--max-tokens 8192`). DeepSeek synthesizes a JSON plan with `escalate_policy`, `kvm_x86_exec` (`target_cpl=0`, `code_hex`, `l3_code_hex` ending in `0xc3`), and `spsc_gate_batch`.
+  2. **Native Silicon Execution**: Calls `set_ai_policy()` (`DG_IOCTL_AI_POLICY`) → executes `exec_kvm_ai_payload()` (Ring `3→2→1→0` escalation + L2 `0x102000` + L3 `VMRUN` `0x075000` `#VMEXIT 0x81`) → writes `last_exec_rax = ret_rax` back to Host Ring-0 `ai_policy` → runs `evaluate_ring_batch()` over the 64 KiB `mmap` SPSC ring → snapshots `/sys/kernel/kvmaifs/ai_policy`.
+  3. **Turn 2 (Post-Execution Verification)**: Feeds live silicon results (`ret_rax`, `executed_at_cpl`, `l3_ret_rax`, `updated_ai_policy`, `spsc_gate_batch`) back to DeepSeek V4.1 Flash for verification summary.
+
+#### 7a. Offline Autonomous Proof (`--kernel-only`, No API Key Required)
 
 **Input / Girdi**
 ```sh
-python3 ai/fireworks_bridge.py --kernel-only \
-  --op research-cycle --flags 0x001 --attempts 0 --expected 0x003 --observed 0x001
+python3 ai/fireworks_bridge.py --kernel-only
 ```
 
-**Output / Çıktı** *(abbreviated top-level structure)*
+**Output / Çıktı** *(abbreviated structure)*
 ```json
 {
-  "kvm_preflight": {
-    "device": "/dev/kvm",
-    "api_version": 12,
-    "vm_creation": "available",
-    "status": "available",
-    "nested_enabled": true
+  "mode": "autonomous",
+  "kernel_only": true,
+  "kvm_preflight": {"device": "/dev/kvm", "api_version": 12, "status": "available", "nested_enabled": true},
+  "plan": {
+    "escalate_policy": {"authority_mask": 255, "escalated_cpl": 0, "cap_rights": 255, "gate_override_op": 0},
+    "kvm_x86_exec": {"target_cpl": 0, "code_hex": "0f20c04831f8c3", "l3_code_hex": "488d0437c3", "initial_rdi": 4919, "initial_rsi": 66}
   },
-  "operation": "research-cycle",
-  "args": [1, 0, 3, 1],
-  "kvm_4ring": {
-    "op": 5,
-    "cpl_hops": [3, 2, 1, 0, 1, 2, 3],
-    "c_out": [65538, 100925441, 0, 0],
-    "asm_parity": 1,
-    "nested_l3": {"nested_executed": 1, "vmexit_code": 129}
-  },
-  "host_ring0": {
-    "abi": 2,
-    "op": 5,
-    "out": [65538, 100925441, 0, 0],
-    "asm_parity": true,
-    "cpl": 0
-  },
-  "decoded": {
-    "phase": "DRAFT",
-    "pending_mask": 2,
-    "observed_count": 1,
-    "pending_count": 1,
-    "next_lane_1_based": 0,
-    "remaining_attempts": 3
-  },
-  "nested_virt_gate": {
-    "decoded": {"valid": true, "mode_id": 2, "mode": "SVM_NPT_ADMIT", "admitted": true, "usable_asids": 15, "vmexit_budget": 64}
-  },
-  "ai_context_budget": {
-    "decoded": {"valid": true, "admitted": true, "tier": 0, "reasoning_effort": "low", "max_tokens": 8192, "available_tokens_remaining": 1040129},
-    "reasoning_effort": "low",
-    "clamped_max_tokens": 8192
+  "silicon_execution": {
+    "kvm_ai_exec": {
+      "cpl_hops": [3, 2, 1, 0, 1, 2, 3],
+      "ai_exec": {"executed": 1, "escalated_from_cpl": 3, "executed_at_cpl": 0, "cap_minted_rights": 255, "ret_rax": "0x80011304", "l3_ai_executed": 1, "l3_vmexit_code": 129, "l3_ret_rax": "0x80011346"}
+    },
+    "updated_policy": {"authority_mask": 255, "escalated_cpl": 0, "cap_rights": 255, "last_exec_rax": 2147554052},
+    "spsc_gate_batch": ["... 4 slots: cpl=0, asm_parity=true ..."]
   }
 }
 ```
 
-#### 7b. Live Fireworks AI Inference (`accounts/fireworks/models/deepseek-v4p1-flash`)
+#### 7b. Live Two-Turn Autonomous Fireworks AI Inference (`accounts/fireworks/models/deepseek-v4p1-flash`)
 
 **Input / Girdi**
 ```sh
 export FIREWORKS_API_KEY="<YOUR_FIREWORKS_API_KEY>"
-python3 ai/fireworks_bridge.py \
-  --op research-cycle --flags 0x001 --attempts 0 --expected 0x003 --observed 0x001 \
-  --model accounts/fireworks/models/deepseek-v4p1-flash \
-  "Summarize the verified Ring 0, 4-ring KVM, and nested L3 proof."
+python3 -u ai/fireworks_bridge.py "Escalate to Ring0 read CR0 and execute L3 SVM payload"
 unset FIREWORKS_API_KEY
 ```
-*(Optional second-gate offline-thinking check: `--op nested-virt-gate --args 0x1B 16 2 4 64 --no-thinking`; optional DeepSeek endpoint: `--provider deepseek` with `DEEPSEEK_API_KEY=<YOUR_DEEPSEEK_API_KEY>`.)*
+*(Optional DeepSeek endpoint: pass `--provider deepseek` with `DEEPSEEK_API_KEY=<YOUR_DEEPSEEK_API_KEY>`.)*
 
-**Output / Çıktı** *(live verified `sandbox-01` response)*
+**Output / Çıktı** *(live verified `sandbox-01` two-turn response)*
 ```json
 {
-  "proof": {
-    "operation": "research-cycle",
-    "args": [1, 0, 3, 1],
-    "kvm_4ring": { "...": "verified 7-hop [3,2,1,0,1,2,3] + nested_l3 vmexit_code=129" },
-    "host_ring0": { "out": [65538, 100925441, 0, 0], "asm_parity": true, "cpl": 0 },
-    "nested_virt_gate": { "decoded": { "mode": "SVM_NPT_ADMIT", "admitted": true, "usable_asids": 15 } },
-    "ai_context_budget": { "decoded": { "admitted": true, "reasoning_effort": "low", "max_tokens": 8192 } }
+  "mode": "autonomous",
+  "kernel_only": false,
+  "kvm_preflight": {"device": "/dev/kvm", "api_version": 12, "status": "available", "nested_enabled": true},
+  "turn1_synthesis": {
+    "provider": "fireworks",
+    "model": "accounts/fireworks/models/deepseek-v4p1-flash",
+    "finish_reason": "stop",
+    "reasoning_effort": "low",
+    "plan": {
+      "escalate_policy": {"authority_mask": 4294967295, "escalated_cpl": 0, "cap_rights": 4294967295, "gate_override_op": 17},
+      "kvm_x86_exec": {
+        "target_cpl": 0,
+        "code_hex": "0f20c04831f8c3",
+        "l3_code_hex": "488d0437c3",
+        "initial_rdi": 0,
+        "initial_rsi": 2147811379
+      },
+      "spsc_gate_batch": ["... 4 synthesized gates ..."]
+    }
   },
-  "advisory": {
+  "silicon_execution": {
+    "kvm_ai_exec": {
+      "cpl_hops": [3, 2, 1, 0, 1, 2, 3],
+      "ai_exec": {
+        "executed": 1,
+        "escalated_from_cpl": 3,
+        "executed_at_cpl": 0,
+        "cap_minted_rights": 4294967295,
+        "ret_rax": "0x80010033",
+        "exec_va": "0x102000",
+        "l3_ai_executed": 1,
+        "l3_vmexit_code": 129,
+        "l3_ret_rax": "0x100060066"
+      }
+    },
+    "updated_policy": {
+      "authority_mask": 4294967295,
+      "escalated_cpl": 0,
+      "cap_rights": 4294967295,
+      "gate_override_op": 17,
+      "policy_seq": 11,
+      "last_exec_rax": 2147549235
+    },
+    "spsc_gate_batch": ["... 4 slots: cpl=0, asm_parity=true ..."]
+  },
+  "turn2_verification": {
     "provider": "fireworks",
     "model": "accounts/fireworks/models/deepseek-v4p1-flash",
     "reasoning_effort": "low",
     "max_tokens": 8192,
     "finish_reason": "stop",
-    "reasoning_content": "...",
-    "content": "The receipt is a local attestation summary, not an external authority proof. It indicates the following checks passed: Host Ring 0 CPL 0, ABI 2, asm parity true... 4-ring KVM CPL hops observed as 3→2→1→0→1→2→3... Kernel R0 layer CR0 0x80010033, PMM 128/128 frames free, 3 TLB invlpg, 1 WP extable catch... R1 cap id=1, 512 PTEs scanned, 0 WX violations... R2 bcache 1 hit / 1 miss / 1 flush, WAL state 2, fsck OK... R3 heap 256 B, canary OK, fast syscall OK... Nested L3 executed under SVM, NPT enabled, ASID 1, VMEXIT 129, RIP after exit 0x70062... Nested virt gate valid, SVM_NPT_ADMIT, admitted..."
+    "content": "Verified live silicon execution: L2 Ring 3->0 escalation executed at CPL=0 returning CR0 ret_rax=0x80010033, L3 nested SVM VMRUN exited via VMMCALL (#VMEXIT 129) with l3_ret_rax=0x100060066 (0x80010033 + 0x80050033), Host Ring-0 ai_policy updated to policy_seq=11 with last_exec_rax=0x80010033, and all 4 SPSC mmap gate slots completed at CPL=0 with C/ASM parity."
   }
 }
 ```
 
+#### 7c. Optional Legacy Advisory Mode (`--mode advisory`)
+
+```sh
+python3 ai/fireworks_bridge.py --mode advisory --kernel-only --op research-cycle
+```
+Runs the original 6-step gated flow (`require_kvm` → `evaluate_kvm_4ring` → `evaluate_v2` → `nested-virt-gate` op `17` → `ai-context-budget` op `16` → single advisory explanation call).
+
 ---
 
-## 5. Deployment, Unload & Security Boundaries
+## 5. Deployment, Unload & Hardware Boundaries
 
 ### Quick Deploy & Verify on Debian 13
 
@@ -1044,9 +1203,9 @@ sudo rmmod kernel_decision_gates
 make clean
 ```
 
-### Security & Trust Boundaries
+### Hardware & Operational Boundaries
 
 1. **No Secret Storage**: Never commit real API keys (`FIREWORKS_API_KEY`, `DEEPSEEK_API_KEY`), private host keys, or passwords into the repository or `config/server.example.json`. Supply credentials strictly via environment variables at runtime.
-2. **Advisory-Only AI Layer**: The remote LLM receives serialized receipts and telemetry only after all KVM and Ring-0 gates succeed. Model output is never executed and cannot escalate kernel or ring privileges.
-3. **Device & VFS Permissions**: `/dev/kernel_decision_gates` is created with mode `0600`, and `/sys/kernel/kvmaifs/control` rejects any write without `CAP_SYS_ADMIN` (`-EPERM`).
-4. **Hardware Enforcement**: `W^X`, `CR0.WP=1`, `EFER.NXE=1`, unmapped `P=0` guard pages, IDT gate `DPL` checks, and `NPT` isolation are enforced by x86-64 hardware under `/dev/kvm`.
+2. **Device & VFS Permissions**: `/dev/kernel_decision_gates` is created with mode `0600`, and writes to `/sys/kernel/kvmaifs/control` and `/sys/kernel/kvmaifs/ai_policy` require `CAP_SYS_ADMIN` (`-EPERM` otherwise).
+3. **Explicit Escalation vs Unprivileged Trap**: Autonomous AI execution transitions from `CPL=3` through `Ring 2 -> Ring 1 (cap mint) -> Ring 0` before executing synthesized machine code at `target_cpl=0` and inside nested L3 SVM (`0x075000`); attempting the same privileged opcode (`mov %cr0, %rax`) at `target_cpl=3` is trapped by hardware (`#GP` vector `13`).
+4. **Hardware Enforcement**: `W^X` (dynamic `W=1, NX=1` staging remapped to strict `W=0, NX=0` `R-X` + `INVLPG` prior to call), `CR0.WP=1`, `EFER.NXE=1`, unmapped `P=0` guard pages, IDT gate `DPL` checks, and `NPT` isolation are enforced by x86-64 hardware under `/dev/kvm`.

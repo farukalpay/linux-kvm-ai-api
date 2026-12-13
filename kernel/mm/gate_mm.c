@@ -39,6 +39,12 @@ static atomic64_t kvmai_slab_audit_objs = ATOMIC64_INIT(0);
 static atomic64_t kvmai_ring_submissions = ATOMIC64_INIT(0);
 static atomic64_t kvmai_eval_count = ATOMIC64_INIT(0);
 
+static DEFINE_SPINLOCK(kvmai_ai_policy_lock);
+static struct dg_ai_policy kvmai_ai_policy = {
+	.abi = DG_ABI_VERSION_V2,
+	.escalated_cpl = 3U,
+};
+
 static inline u64 kvmai_read_tsc(void)
 {
 #ifdef CONFIG_X86
@@ -349,7 +355,8 @@ int kvmai_ring_kick(struct kvmai_session *s, __u32 *processed)
 				out[1] = DG_OP_NESTED_VIRT_GATE;
 				out[2] = DG_FEAT_SCALAR_V1 | DG_FEAT_ASM_X86_64 |
 					 DG_FEAT_MMAP_SPSC_RING | DG_FEAT_KVMAIFS |
-					 DG_FEAT_EXTENDED_GATES | DG_FEAT_NESTED_VIRT;
+					 DG_FEAT_EXTENDED_GATES | DG_FEAT_NESTED_VIRT |
+					 DG_FEAT_AI_AUTONOMOUS;
 				out[3] = DG_OP_COUNT;
 			} else {
 				dg_dispatch_c(op, args, out);
@@ -505,4 +512,68 @@ void kvmai_format_audit_ring(struct seq_file *m)
 		}
 	}
 	spin_unlock(&kvmai_audit_lock);
+}
+
+int kvmai_ai_policy_rw(struct dg_ai_policy *p)
+{
+	if (!p || p->abi != DG_ABI_VERSION_V2)
+		return -EINVAL;
+
+	if (p->cmd == DG_AI_POLICY_READ) {
+		spin_lock(&kvmai_ai_policy_lock);
+		*p = kvmai_ai_policy;
+		spin_unlock(&kvmai_ai_policy_lock);
+		p->cmd = DG_AI_POLICY_READ;
+		return 0;
+	}
+
+	if (p->cmd == DG_AI_POLICY_WRITE) {
+		if (p->escalated_cpl > 3U || p->gate_override_op >= DG_OP_COUNT)
+			return -EINVAL;
+
+		spin_lock(&kvmai_ai_policy_lock);
+		kvmai_ai_policy.abi = DG_ABI_VERSION_V2;
+		kvmai_ai_policy.authority_mask = p->authority_mask;
+		kvmai_ai_policy.escalated_cpl = p->escalated_cpl;
+		kvmai_ai_policy.cap_rights = p->cap_rights;
+		kvmai_ai_policy.gate_override_op = p->gate_override_op;
+		kvmai_ai_policy.ai_model_tag = p->ai_model_tag;
+		kvmai_ai_policy.last_exec_rax = p->last_exec_rax;
+		kvmai_ai_policy.policy_seq++;
+		kvmai_ai_policy.last_mutation_tsc = kvmai_read_tsc();
+		*p = kvmai_ai_policy;
+		spin_unlock(&kvmai_ai_policy_lock);
+		p->cmd = DG_AI_POLICY_WRITE;
+		return 0;
+	}
+
+	return -EINVAL;
+}
+
+void kvmai_reset_ai_policy(void)
+{
+	spin_lock(&kvmai_ai_policy_lock);
+	memset(&kvmai_ai_policy, 0, sizeof(kvmai_ai_policy));
+	kvmai_ai_policy.abi = DG_ABI_VERSION_V2;
+	kvmai_ai_policy.escalated_cpl = 3U;
+	spin_unlock(&kvmai_ai_policy_lock);
+}
+
+void kvmai_format_ai_policy(struct seq_file *m)
+{
+	struct dg_ai_policy pol;
+
+	spin_lock(&kvmai_ai_policy_lock);
+	pol = kvmai_ai_policy;
+	spin_unlock(&kvmai_ai_policy_lock);
+
+	seq_printf(m, "abi: %u\n", pol.abi);
+	seq_printf(m, "authority_mask: 0x%08x\n", pol.authority_mask);
+	seq_printf(m, "escalated_cpl: %u\n", pol.escalated_cpl);
+	seq_printf(m, "cap_rights: 0x%08x\n", pol.cap_rights);
+	seq_printf(m, "gate_override_op: %u\n", pol.gate_override_op);
+	seq_printf(m, "policy_seq: %llu\n", pol.policy_seq);
+	seq_printf(m, "ai_model_tag: 0x%016llx\n", pol.ai_model_tag);
+	seq_printf(m, "last_exec_rax: 0x%016llx\n", pol.last_exec_rax);
+	seq_printf(m, "last_mutation_tsc: %llu\n", pol.last_mutation_tsc);
 }

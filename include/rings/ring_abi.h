@@ -78,6 +78,8 @@
 #define PMM_POOL_BASE   _RABI_UL(0x080000)
 #define PMM_POOL_FRAMES _RABI_U(128)
 #define VMM_DYN_BASE    _RABI_UL(0x100000)
+#define VMM_AI_EXEC_ADDR _RABI_UL(0x102000)
+#define VMM_AI_L3_ADDR   _RABI_UL(0x075000)
 
 /* Segment Selectors */
 #define RING0_CS        0x08
@@ -98,6 +100,7 @@
 #define GATE_VEC_R3_TO_R2 0x92
 #define GATE_VEC_R2_TO_R1 0x91
 #define GATE_VEC_R1_TO_R0 0x90
+#define GATE_VEC_AI_RET   0x9E
 #define GATE_VEC_R3_EXIT  0x9F
 
 #define KVM_PORT_DONE  0xF4
@@ -113,6 +116,10 @@
 #define RING_TEST_ILLEGAL_SUPERVISOR_READ _RABI_U(2)
 #define RING_TEST_PRIVILEGED_INSN         _RABI_U(3)
 #define RING_TEST_USER_NX_EXEC            _RABI_U(4)
+#define RING_TEST_AI_EXEC                 _RABI_U(5)
+
+#define AI_MAX_CODE_BYTES    _RABI_U(256)
+#define AI_MAX_L3_CODE_BYTES _RABI_U(128)
 
 #define RINGFS_MAX_INODES  _RABI_U(16)
 #define RINGFS_MAX_JOURNAL _RABI_U(32)
@@ -215,6 +222,33 @@ struct ring0_hw_telemetry {
 	uint64_t crc32c_hw_seal;
 };
 
+struct ai_exec_request {
+	uint32_t enabled;
+	uint32_t target_cpl;
+	uint32_t requested_caps;
+	uint32_t run_l3_payload;
+	uint32_t code_len;
+	uint32_t l3_code_len;
+	uint64_t initial_rdi;
+	uint64_t initial_rsi;
+	uint8_t  code[256];
+	uint8_t  l3_code[128];
+};
+
+struct ai_exec_telemetry {
+	uint32_t executed;
+	uint32_t escalated_from_cpl;
+	uint32_t executed_at_cpl;
+	uint32_t cap_minted_rights;
+	uint64_t ret_rax;
+	uint64_t ret_rdx;
+	uint64_t exec_tsc_cycles;
+	uint64_t exec_va;
+	uint32_t l3_ai_executed;
+	uint32_t l3_vmexit_code;
+	uint64_t l3_ret_rax;
+};
+
 struct ringfs_inode {
 	uint32_t inode_id;
 	uint32_t mode;
@@ -261,6 +295,8 @@ struct ring_supervisor_frame {
 	struct ring2_driver_telemetry r2;
 	struct ring1_exec_telemetry r1;
 	struct ring0_hw_telemetry r0;
+	struct ai_exec_request ai_req;
+	struct ai_exec_telemetry ai_exec;
 };
 
 /* Staged at RING3_MAILBOX_ADDR (0x062000) */
@@ -291,6 +327,8 @@ struct ring3_mailbox {
 	struct ring2_driver_telemetry r2;
 	struct ring1_exec_telemetry r1;
 	struct ring0_hw_telemetry r0;
+	struct ai_exec_request ai_req;
+	struct ai_exec_telemetry ai_exec;
 };
 
 #endif

@@ -142,6 +142,14 @@ ring0_boot_entry:
     xor %r8d, %r8d
     call set_idt_gate
 
+    /* Vector 0x9E: AI trampoline return -> Ring 0 (DPL=3, type=0xEE, selector=RING0_CS, ist=0) */
+    movabs $(IDT_ADDR + GATE_VEC_AI_RET * 16), %rdi
+    movabs $ring0_ai_ret_gate, %rsi
+    mov $RING0_CS, %edx
+    mov $0xEE, %ecx
+    xor %r8d, %r8d
+    call set_idt_gate
+
     /* Load IDTR */
     movabs $idtr_desc, %rax
     lidt (%rax)
@@ -398,6 +406,109 @@ svm_launch_l3:
     popq %rbx
     ret
 .size svm_launch_l3, .-svm_launch_l3
+
+/* void ring0_exec_at_cpl(uint64_t code_va, uint64_t trampoline_va, uint32_t target_cpl,
+ *                        uint64_t rdi_arg, uint64_t rsi_arg, struct ai_exec_telemetry *out)
+ */
+.globl ring0_exec_at_cpl
+.type ring0_exec_at_cpl, @function
+ring0_exec_at_cpl:
+    cmpl $0, %edx
+    jne .L_ai_non_ring0
+    pushq %rbx
+    movq %r9, %rbx
+    movq %rdi, %rax
+    movq %rcx, %rdi
+    movq %r8, %rsi
+    call *%rax
+    movq %rax, 16(%rbx)
+    movq %rdx, 24(%rbx)
+    movl $0, 8(%rbx)
+    popq %rbx
+    ret
+
+.L_ai_non_ring0:
+    pushq %rbx
+    pushq %rbp
+    pushq %r12
+    pushq %r13
+    pushq %r14
+    pushq %r15
+
+    movabs $ai_saved_rsp, %rax
+    movq %rsp, (%rax)
+    movabs $ai_out_ptr, %rax
+    movq %r9, (%rax)
+
+    cmpl $1, %edx
+    je .L_ai_cpl1
+    cmpl $2, %edx
+    je .L_ai_cpl2
+
+    movq $RING3_CS, %rax
+    movq $RING3_DS, %r10
+    movabs $0x065800, %r11
+    jmp .L_ai_do_iret
+.L_ai_cpl1:
+    movq $RING1_CS, %rax
+    movq $RING1_DS, %r10
+    movabs $0x026800, %r11
+    jmp .L_ai_do_iret
+.L_ai_cpl2:
+    movq $RING2_CS, %rax
+    movq $RING2_DS, %r10
+    movabs $0x036800, %r11
+
+.L_ai_do_iret:
+    movl %r10d, %ebx
+    movw %bx, %ds
+    movw %bx, %es
+    pushq %r10
+    pushq %r11
+    pushq $0x2
+    pushq %rax
+    pushq %rsi
+
+    movq %rcx, %rdi
+    movq %r8, %rsi
+    xorq %rax, %rax
+    xorq %rdx, %rdx
+    iretq
+.size ring0_exec_at_cpl, .-ring0_exec_at_cpl
+
+.globl ring0_ai_ret_gate
+.type ring0_ai_ret_gate, @function
+ring0_ai_ret_gate:
+    mov $RING0_DS, %cx
+    mov %cx, %ss
+    mov %cx, %ds
+    mov %cx, %es
+
+    movabs $ai_out_ptr, %rsi
+    movq (%rsi), %rsi
+    movq %rax, 16(%rsi)
+    movq %rdx, 24(%rsi)
+    movq 8(%rsp), %rcx
+    andl $3, %ecx
+    movl %ecx, 8(%rsi)
+
+    movabs $ai_saved_rsp, %rax
+    movq (%rax), %rsp
+    popq %r15
+    popq %r14
+    popq %r13
+    popq %r12
+    popq %rbp
+    popq %rbx
+    ret
+.size ring0_ai_ret_gate, .-ring0_ai_ret_gate
+
+.section .bss.ring0, "aw"
+.align 8
+ai_saved_rsp:
+    .quad 0
+ai_out_ptr:
+    .quad 0
 
 .section .rodata.ring0, "a"
 .align 8

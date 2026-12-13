@@ -48,6 +48,10 @@ void kvmai_clear_audit(void);
 void kvmai_format_mm_stats(struct seq_file *m);
 void kvmai_format_audit_ring(struct seq_file *m);
 
+int kvmai_ai_policy_rw(struct dg_ai_policy *p);
+void kvmai_reset_ai_policy(void);
+void kvmai_format_ai_policy(struct seq_file *m);
+
 u32 kvmai_current_cpl(void);
 void kvmai_query_nested_info(struct dg_nested_info *info);
 u64 kvmai_total_evals(void);

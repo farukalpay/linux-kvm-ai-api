@@ -7,6 +7,7 @@
 extern void ring1_call_ring0(void);
 extern uint32_t ring1_cap_verify_and_attenuate(uint32_t cap_id, uint32_t req_rights,
                                                  uint32_t *out_rights);
+extern uint32_t ring1_cap_escalate_ai(uint32_t requested_caps);
 extern void ring1_sched_enter(uint32_t *out_pid, uint32_t *out_quantum);
 extern void ring1_sched_exit(void);
 extern void ring1_audit_page_tables(struct ring1_exec_telemetry *r1);
@@ -48,6 +49,9 @@ void ring1_service(void)
     ring1_sched_enter(&pid, &quantum);
     cap_ok = ring1_cap_verify_and_attenuate(1U, 0x0FU, &cap_rights);
     ring1_audit_page_tables(&r1_local);
+
+    if (sf->ai_req.enabled)
+        sf->ai_exec.cap_minted_rights = ring1_cap_escalate_ai(sf->ai_req.requested_caps);
 
     r1_local.cap_id = 1U;
     r1_local.cap_rights = cap_rights;

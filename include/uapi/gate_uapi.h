@@ -52,6 +52,10 @@ enum dg_operation {
 #define DG_FEAT_KVMAIFS         (1U << 3)
 #define DG_FEAT_EXTENDED_GATES  (1U << 4)
 #define DG_FEAT_NESTED_VIRT     (1U << 5)
+#define DG_FEAT_AI_AUTONOMOUS   (1U << 6)
+
+#define DG_AI_POLICY_READ       0U
+#define DG_AI_POLICY_WRITE      1U
 
 /* Request v2 flags & status */
 #define DG_REQ_FLAG_VERIFY_ASM    (1U << 0)
@@ -143,6 +147,21 @@ struct dg_ring0_hw_info {
 	__u64 reserved[4];
 };
 
+/* 64 bytes, no pointers or architecture-dependent padding. */
+struct dg_ai_policy {
+	__u32 abi;
+	__u32 cmd;
+	__u32 authority_mask;
+	__u32 escalated_cpl;
+	__u32 cap_rights;
+	__u32 gate_override_op;
+	__u64 policy_seq;
+	__u64 ai_model_tag;
+	__u64 last_exec_rax;
+	__u64 last_mutation_tsc;
+	__u64 reserved;
+};
+
 /* Shared mmap SPSC ring */
 #define DG_SHM_RING_MAGIC  0x4B564D41U
 #define DG_SHM_SLOTS       64U
@@ -178,5 +197,6 @@ struct dg_shm_ring {
 #define DG_IOCTL_RING_KICK   _IOWR('L', 0x43, __u32)
 #define DG_IOCTL_NESTED_INFO _IOR('L',  0x44, struct dg_nested_info)
 #define DG_IOCTL_RING0_HW    _IOR('L',  0x45, struct dg_ring0_hw_info)
+#define DG_IOCTL_AI_POLICY   _IOWR('L', 0x46, struct dg_ai_policy)
 
 #endif

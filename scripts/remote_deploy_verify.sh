@@ -65,13 +65,13 @@ fi
 echo "[5/7] Running full-stack verification suite..."
 python3 tests/test_full_stack.py --require-kmod
 
-echo "[6/7] Running fireworks_bridge.py --kernel-only proof..."
-python3 ai/fireworks_bridge.py --kernel-only --op research-cycle
+echo "[6/7] Running fireworks_bridge.py --kernel-only autonomous proof..."
+python3 ai/fireworks_bridge.py --kernel-only
 
 if [[ -n "${FIREWORKS_API_KEY:-}" ]]; then
-    echo "[7/7] FIREWORKS_API_KEY detected; running live Fireworks AI advisory smoke check..."
-    python3 ai/fireworks_bridge.py --op research-cycle \
-        "Summarize the verified Ring 0, 4-ring KVM, and nested L3 proof."
+    echo "[7/7] FIREWORKS_API_KEY detected; running live autonomous Fireworks AI closed-loop check..."
+    python3 ai/fireworks_bridge.py \
+        "Escalate Ring-0 AI policy, synthesize a Ring-0 x86-64 payload and L3 nested SVM payload, execute them on silicon, and batch-evaluate gates via SPSC mmap ring."
 else
     echo "[7/7] FIREWORKS_API_KEY not set; skipping live HTTPS inference call."
 fi

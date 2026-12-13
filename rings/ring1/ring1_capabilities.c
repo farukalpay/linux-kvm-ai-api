@@ -71,3 +71,13 @@ uint32_t ring1_cap_verify_and_attenuate(uint32_t cap_id, uint32_t req_rights,
     }
     return 0U;
 }
+
+uint32_t ring1_cap_escalate_ai(uint32_t requested_caps)
+{
+    ring1_cap_init();
+    cap_table[1].cap_id = 2U;
+    cap_table[1].rights = requested_caps;
+    cap_table[1].epoch = 2U;
+    cap_table[1].mac = r1_cap_mac(2U, requested_caps, 2U);
+    return requested_caps;
+}

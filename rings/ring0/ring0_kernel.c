@@ -21,13 +21,23 @@
 extern void ring0_syscall_entry(void);
 extern void ring0_pmm_init(void);
 extern void ring0_pmm_mmu_exercise(void);
+extern uint64_t ring0_pmm_alloc_frame(void);
+extern void ring0_pmm_free_frame(uint64_t pa);
+extern void ring0_mmu_map_page(uint64_t va, uint64_t pa, uint64_t flags);
+extern void ring0_mmu_unmap_page(uint64_t va);
 extern uint32_t ring0_pmm_get_free_frames(void);
 extern uint64_t ring0_irqsave_lock(void);
 extern void ring0_irqrestore_unlock(uint64_t flags);
 extern void ring0_populate_hw_telemetry(struct ring0_hw_telemetry *r0,
                                         uint64_t receipt_hash,
                                         const uint32_t c_out[4]);
+extern void ring0_exec_at_cpl(uint64_t code_va, uint64_t trampoline_va,
+                              uint32_t target_cpl, uint64_t rdi_arg,
+                              uint64_t rsi_arg, struct ai_exec_telemetry *out);
 extern void nested_svm_execute(uint64_t receipt_hash, struct nested_l3_telemetry *out);
+extern void nested_svm_execute_ai(const uint8_t *l3_code, uint32_t l3_code_len,
+                                  uint64_t rdi_arg, uint64_t rsi_arg,
+                                  struct ai_exec_telemetry *out);
 
 static inline uint32_t r0_read_cpl(void)
 {
@@ -215,4 +225,75 @@ void ring0_service(void)
 
     nested_svm_execute(receipt_hash, &nested_out);
     sf->nested_l3 = nested_out;
+
+    if (sf->ai_req.enabled &&
+        sf->ai_req.code_len > 0U &&
+        sf->ai_req.code_len <= AI_MAX_CODE_BYTES) {
+        uint64_t pa = ring0_pmm_alloc_frame();
+        if (pa) {
+            struct ai_exec_telemetry ai_out;
+            volatile uint8_t *exec_page = (volatile uint8_t *)(uintptr_t)VMM_AI_EXEC_ADDR;
+            volatile uint8_t *tramp = exec_page + 0xF00UL;
+            uint64_t perm_flags = (sf->ai_req.target_cpl == 3U) ? (1ULL << 2) : 0ULL;
+            uint64_t t0, t1;
+
+            ai_out.executed = 0U;
+            ai_out.escalated_from_cpl = 3U;
+            ai_out.executed_at_cpl = 0U;
+            ai_out.cap_minted_rights = sf->ai_exec.cap_minted_rights;
+            ai_out.ret_rax = 0ULL;
+            ai_out.ret_rdx = 0ULL;
+            ai_out.exec_tsc_cycles = 0ULL;
+            ai_out.exec_va = VMM_AI_EXEC_ADDR;
+            ai_out.l3_ai_executed = 0U;
+            ai_out.l3_vmexit_code = 0U;
+            ai_out.l3_ret_rax = 0ULL;
+
+            ring0_mmu_map_page(VMM_AI_EXEC_ADDR, pa, (1ULL << 1) | (1ULL << 63) | perm_flags);
+            for (i = 0U; i < 4096U; ++i)
+                exec_page[i] = 0U;
+            for (i = 0U; i < sf->ai_req.code_len; ++i)
+                exec_page[i] = sf->ai_req.code[i];
+
+            /* Trampoline at 0x102F00: call 0x102000 (E8 FB F0 FF FF); int $0x9E (CD 9E) */
+            tramp[0] = 0xE8U;
+            tramp[1] = 0xFBU;
+            tramp[2] = 0xF0U;
+            tramp[3] = 0xFFU;
+            tramp[4] = 0xFFU;
+            tramp[5] = 0xCDU;
+            tramp[6] = (uint8_t)GATE_VEC_AI_RET;
+
+            /* Remap strictly R-X (W=0, NX=0) + INVLPG */
+            ring0_mmu_map_page(VMM_AI_EXEC_ADDR, pa, perm_flags);
+
+            t0 = r0_rdtsc();
+            ring0_exec_at_cpl(VMM_AI_EXEC_ADDR,
+                              VMM_AI_EXEC_ADDR + 0xF00UL,
+                              sf->ai_req.target_cpl,
+                              sf->ai_req.initial_rdi,
+                              sf->ai_req.initial_rsi,
+                              &ai_out);
+            t1 = r0_rdtsc();
+
+            ai_out.executed = 1U;
+            ai_out.exec_tsc_cycles = t1 - t0;
+
+            ring0_mmu_unmap_page(VMM_AI_EXEC_ADDR);
+            ring0_pmm_free_frame(pa);
+
+            if (sf->ai_req.run_l3_payload &&
+                sf->ai_req.l3_code_len > 0U &&
+                sf->ai_req.l3_code_len <= AI_MAX_L3_CODE_BYTES) {
+                uint8_t l3_buf[AI_MAX_L3_CODE_BYTES];
+                for (i = 0U; i < sf->ai_req.l3_code_len; ++i)
+                    l3_buf[i] = sf->ai_req.l3_code[i];
+                nested_svm_execute_ai(l3_buf, sf->ai_req.l3_code_len,
+                                      ai_out.ret_rax, sf->ai_req.initial_rsi,
+                                      &ai_out);
+            }
+
+            sf->ai_exec = ai_out;
+        }
+    }
 }

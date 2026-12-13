@@ -129,6 +129,32 @@ void ring2_service(void)
     sf->ring0_receipt_hash = 0ULL;
     sf->r2 = r2_local;
 
+    /* Forward AI execution request from Ring 3 mailbox to supervisor staging frame */
+    sf->ai_req.enabled = mb->ai_req.enabled;
+    sf->ai_req.target_cpl = mb->ai_req.target_cpl;
+    sf->ai_req.requested_caps = mb->ai_req.requested_caps;
+    sf->ai_req.run_l3_payload = mb->ai_req.run_l3_payload;
+    sf->ai_req.code_len = mb->ai_req.code_len;
+    sf->ai_req.l3_code_len = mb->ai_req.l3_code_len;
+    sf->ai_req.initial_rdi = mb->ai_req.initial_rdi;
+    sf->ai_req.initial_rsi = mb->ai_req.initial_rsi;
+    for (i = 0; i < AI_MAX_CODE_BYTES; ++i)
+        sf->ai_req.code[i] = mb->ai_req.code[i];
+    for (i = 0; i < AI_MAX_L3_CODE_BYTES; ++i)
+        sf->ai_req.l3_code[i] = mb->ai_req.l3_code[i];
+
+    sf->ai_exec.executed = 0U;
+    sf->ai_exec.escalated_from_cpl = 0U;
+    sf->ai_exec.executed_at_cpl = 0U;
+    sf->ai_exec.cap_minted_rights = 0U;
+    sf->ai_exec.ret_rax = 0ULL;
+    sf->ai_exec.ret_rdx = 0ULL;
+    sf->ai_exec.exec_tsc_cycles = 0ULL;
+    sf->ai_exec.exec_va = 0ULL;
+    sf->ai_exec.l3_ai_executed = 0U;
+    sf->ai_exec.l3_vmexit_code = 0U;
+    sf->ai_exec.l3_ret_rax = 0ULL;
+
     /* Copy hop 0 from Ring 3 mailbox */
     sf->hop_count = mb->hop_count;
     if (sf->hop_count > 8U)
@@ -182,6 +208,7 @@ void ring2_service(void)
     mb->r2 = sf->r2;
     mb->r1 = sf->r1;
     mb->r0 = sf->r0;
+    mb->ai_exec = sf->ai_exec;
 
     mb->status = RING_STATUS_OK |
                  (sf->ring0_asm_parity ? RING_STATUS_ASM_PARITY : 0U) |

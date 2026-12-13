@@ -29,6 +29,7 @@ from ai.kernel_client import (  # noqa: E402
     DG_SHM_BYTES,
     KVMAIFS_DEFAULT_MOUNT,
     KVMAIFS_FILES,
+    LAYOUT_AI_POLICY,
     LAYOUT_MM_INFO,
     LAYOUT_NESTED_INFO,
     LAYOUT_RING0_HW,
@@ -46,10 +47,13 @@ from ai.kernel_client import (  # noqa: E402
     evaluate_ring_batch,
     evaluate_v1,
     evaluate_v2,
+    exec_kvm_ai_payload,
+    get_ai_policy,
     get_mm_info,
     get_nested_info,
     get_ring0_hw_info,
     read_kvmaifs,
+    set_ai_policy,
 )
 from kvm.kvm_preflight import require_kvm  # noqa: E402
 
@@ -101,6 +105,7 @@ def check_abi_and_decoders() -> None:
     assert LAYOUT_MM_INFO.size == 64, f"Expected 64B mm_info struct, got {LAYOUT_MM_INFO.size}"
     assert LAYOUT_NESTED_INFO.size == 64, f"Expected 64B nested_info struct, got {LAYOUT_NESTED_INFO.size}"
     assert LAYOUT_RING0_HW.size == 128, f"Expected 128B ring0_hw struct, got {LAYOUT_RING0_HW.size}"
+    assert LAYOUT_AI_POLICY.size == 64, f"Expected 64B ai_policy struct, got {LAYOUT_AI_POLICY.size}"
     assert LAYOUT_SHM_RING_HDR.size == 64, f"Expected 64B shm header, got {LAYOUT_SHM_RING_HDR.size}"
     assert LAYOUT_SHM_SLOT.size == 80, f"Expected 80B shm slot, got {LAYOUT_SHM_SLOT.size}"
 
@@ -177,6 +182,25 @@ def check_kernel_module(device_path: str, mount_path: str) -> dict[str, list[int
     assert hw["cpl"] == 0, f"Expected ring0_hw cpl==0: {hw}"
     assert hw["shm_pages_verified"] == 16, f"Expected shm_pages_verified==16: {hw}"
     assert hw["percpu_evals"] >= 1, f"Expected percpu_evals>=1: {hw}"
+
+    # DG_IOCTL_AI_POLICY read/write
+    pol0 = get_ai_policy(device_path=device_path)
+    assert pol0["abi"] == 2
+    pol1 = set_ai_policy(
+        0xAA, 0, 0xFF,
+        gate_override_op=5,
+        ai_model_tag=0x44535634,
+        last_exec_rax=0xCAFEBABE,
+        device_path=device_path,
+    )
+    assert pol1["authority_mask"] == 0xAA
+    assert pol1["escalated_cpl"] == 0
+    assert pol1["cap_rights"] == 0xFF
+    assert pol1["gate_override_op"] == 5
+    assert pol1["last_exec_rax"] == 0xCAFEBABE
+    assert pol1["policy_seq"] == pol0["policy_seq"] + 1
+    pol2 = get_ai_policy(device_path=device_path)
+    assert pol2["policy_seq"] == pol1["policy_seq"]
 
     # mmap SPSC shared ring batch submission (DG_IOCTL_RING_KICK)
     batch_items = [(op_name, OP_TEST_VECTORS[op_name]) for op_name in KVM_4RING_MULTI_OPS]
@@ -280,6 +304,32 @@ def check_kvm_4ring(host_outputs: dict[str, list[int]] | None) -> None:
 
     print("[PASS] build/kvm_ring_runner eval (6 ops, r0..r3 + L3 VMRUN) & verify-isolation (4 fault proofs)")
 
+    # Autonomous Ring 3 -> Ring 0 privilege escalation + L3 machine-code execution proof
+    ex0 = exec_kvm_ai_payload(
+        0, 0xFF, "0f20c04831f8c3",
+        initial_rdi=0x1337, initial_rsi=0x42,
+        l3_code_hex="488d0437c3",
+        runner_path=runner,
+    )
+    ai_ex = ex0.get("ai_exec") or {}
+    assert ai_ex.get("executed") == 1, f"Expected ai_exec.executed==1: {ex0}"
+    assert ai_ex.get("executed_at_cpl") == 0, f"Expected executed_at_cpl==0: {ex0}"
+    assert ai_ex.get("l3_ai_executed") == 1, f"Expected l3_ai_executed==1: {ex0}"
+    assert int(ai_ex.get("l3_vmexit_code", 0)) == 129, f"Expected l3_vmexit_code==129: {ex0}"
+    r0_rax = ai_ex.get("ret_rax")
+    r0_rax_val = int(r0_rax, 0) if isinstance(r0_rax, str) else int(r0_rax)
+    l3_rax = ai_ex.get("l3_ret_rax")
+    l3_rax_val = int(l3_rax, 0) if isinstance(l3_rax, str) else int(l3_rax)
+    assert l3_rax_val == (r0_rax_val + 0x42) & 0xFFFFFFFFFFFFFFFF, (
+        f"Expected L3 lea result 0x{r0_rax_val + 0x42:x}, got {l3_rax}"
+    )
+
+    # Same privileged instruction at target_cpl=3 MUST hardware-trap #GP(13)
+    ex3 = exec_kvm_ai_payload(3, 0x0F, "0f20c0c3", runner_path=runner, allow_fault=True)
+    assert ex3.get("faulted") is True, f"Expected CPL=3 mov %cr0 to fault: {ex3}"
+    assert int(ex3.get("fault_vector", 0)) == 13, f"Expected #GP(13) at CPL=3, got: {ex3}"
+    print("[PASS] kvm_ring_runner exec-ai (CPL=0 + L3 success vs CPL=3 #GP(13) trap)")
+
 
 def check_fireworks_bridge_kernel_only() -> None:
     proc = _run(
@@ -287,8 +337,6 @@ def check_fireworks_bridge_kernel_only() -> None:
             sys.executable,
             str(REPO_ROOT / "ai" / "fireworks_bridge.py"),
             "--kernel-only",
-            "--op",
-            "research-cycle",
         ],
         check=False,
     )
@@ -298,12 +346,36 @@ def check_fireworks_bridge_kernel_only() -> None:
             f"{proc.stdout}\n{proc.stderr}"
         )
     data = json.loads(proc.stdout)
-    assert data["kvm_4ring"]["cpl_hops"] == [3, 2, 1, 0, 1, 2, 3]
-    assert data["host_ring0"]["asm_parity"] is True
-    assert data["ring0_hw"]["shm_pages_verified"] == 16
-    assert data["nested_virt_gate"]["decoded"]["admitted"] is True
-    assert data["ai_context_budget"]["decoded"]["admitted"] is True
-    print("[PASS] ai/fireworks_bridge.py --kernel-only")
+    assert data["mode"] == "autonomous"
+    sil = data["silicon_execution"]
+    assert sil["kvm_ai_exec"]["ai_exec"]["executed_at_cpl"] == 0
+    assert sil["kvm_ai_exec"]["ai_exec"]["l3_vmexit_code"] == 129
+    assert sil["updated_policy"]["authority_mask"] == 0xFF
+    assert sil["updated_policy"]["escalated_cpl"] == 0
+    assert len(sil["spsc_gate_batch"]) >= 1
+
+    adv = _run(
+        [
+            sys.executable,
+            str(REPO_ROOT / "ai" / "fireworks_bridge.py"),
+            "--mode",
+            "advisory",
+            "--kernel-only",
+            "--op",
+            "research-cycle",
+        ],
+        check=False,
+    )
+    if adv.returncode != 0:
+        raise AssertionError(
+            f"fireworks_bridge.py --mode advisory --kernel-only failed (rc={adv.returncode}):\n"
+            f"{adv.stdout}\n{adv.stderr}"
+        )
+    adv_data = json.loads(adv.stdout)
+    assert adv_data["kvm_4ring"]["cpl_hops"] == [3, 2, 1, 0, 1, 2, 3]
+    assert adv_data["host_ring0"]["asm_parity"] is True
+    assert adv_data["ring0_hw"]["shm_pages_verified"] == 16
+    print("[PASS] ai/fireworks_bridge.py --kernel-only (autonomous + advisory)")
 
 
 def main(argv: list[str] | None = None) -> int:

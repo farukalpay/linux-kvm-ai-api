@@ -174,8 +174,9 @@ static int setup_vcpu_regs(int vcpu_fd)
     return 0;
 }
 
-static int run_guest(const char *fw_path, uint32_t test_mode, uint32_t op,
-                     const uint32_t args[8], struct runner_result *res)
+static int run_guest_req(const char *fw_path, uint32_t test_mode, uint32_t op,
+                         const uint32_t args[8], const struct ai_exec_request *ai_req,
+                         struct runner_result *res)
 {
     int kvm_fd = -1, vm_fd = -1, vcpu_fd = -1;
     int api_ver, mmap_size;
@@ -275,6 +276,8 @@ static int run_guest(const char *fw_path, uint32_t test_mode, uint32_t op,
     mb->op = op;
     mb->inode_id = 1U;
     memcpy(mb->args, args, sizeof(mb->args));
+    if (ai_req)
+        mb->ai_req = *ai_req;
 
     if (setup_vcpu_regs(vcpu_fd) < 0) {
         snprintf(res->error_msg, sizeof(res->error_msg),
@@ -344,6 +347,12 @@ out:
     if (kvm_fd >= 0)
         close(kvm_fd);
     return rc;
+}
+
+static int run_guest(const char *fw_path, uint32_t test_mode, uint32_t op,
+                     const uint32_t args[8], struct runner_result *res)
+{
+    return run_guest_req(fw_path, test_mode, op, args, NULL, res);
 }
 
 static int cmd_eval(const char *fw_path, int argc, char **argv)
@@ -469,6 +478,19 @@ static int cmd_eval(const char *fw_path, int argc, char **argv)
     printf("    \"vmrun_tsc_cycles\": %" PRIu64 ",\n", mb->nested.vmrun_tsc_cycles);
     printf("    \"l3_attestation_hash\": \"0x%016" PRIx64 "\",\n", mb->nested.l3_attestation_hash);
     printf("    \"l3_rip_after_exit\": \"0x%" PRIx64 "\"\n", mb->nested.l3_rip_after_exit);
+    printf("  },\n");
+    printf("  \"ai_exec\": {\n");
+    printf("    \"executed\": %u,\n", mb->ai_exec.executed);
+    printf("    \"escalated_from_cpl\": %u,\n", mb->ai_exec.escalated_from_cpl);
+    printf("    \"executed_at_cpl\": %u,\n", mb->ai_exec.executed_at_cpl);
+    printf("    \"cap_minted_rights\": %u,\n", mb->ai_exec.cap_minted_rights);
+    printf("    \"ret_rax\": \"0x%" PRIx64 "\",\n", mb->ai_exec.ret_rax);
+    printf("    \"ret_rdx\": \"0x%" PRIx64 "\",\n", mb->ai_exec.ret_rdx);
+    printf("    \"exec_tsc_cycles\": %" PRIu64 ",\n", mb->ai_exec.exec_tsc_cycles);
+    printf("    \"exec_va\": \"0x%" PRIx64 "\",\n", mb->ai_exec.exec_va);
+    printf("    \"l3_ai_executed\": %u,\n", mb->ai_exec.l3_ai_executed);
+    printf("    \"l3_vmexit_code\": %u,\n", mb->ai_exec.l3_vmexit_code);
+    printf("    \"l3_ret_rax\": \"0x%" PRIx64 "\"\n", mb->ai_exec.l3_ret_rax);
     printf("  }");
     if (res.error_msg[0] != '\0')
         printf(",\n  \"error\": \"%s\"", res.error_msg);
@@ -520,6 +542,128 @@ static int cmd_verify_isolation(const char *fw_path)
     return verified ? 0 : 1;
 }
 
+static int hex_nibble(char c)
+{
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return 10 + (c - 'a');
+    if (c >= 'A' && c <= 'F') return 10 + (c - 'A');
+    return -1;
+}
+
+static int parse_hex_bytes(const char *hex, uint8_t *out, size_t max_len, uint32_t *out_len)
+{
+    size_t len, i;
+    if (!hex)
+        return -1;
+    if (hex[0] == '0' && (hex[1] == 'x' || hex[1] == 'X'))
+        hex += 2;
+    len = strlen(hex);
+    if (len == 0 || (len & 1U) || (len / 2U) > max_len)
+        return -1;
+    for (i = 0; i < len / 2U; ++i) {
+        int hi = hex_nibble(hex[2U * i]);
+        int lo = hex_nibble(hex[2U * i + 1U]);
+        if (hi < 0 || lo < 0)
+            return -1;
+        out[i] = (uint8_t)((hi << 4) | lo);
+    }
+    *out_len = (uint32_t)(len / 2U);
+    return 0;
+}
+
+static int cmd_exec_ai(const char *fw_path, int argc, char **argv)
+{
+    uint32_t target_cpl, cap_rights;
+    struct ai_exec_request ai_req;
+    struct runner_result res;
+    const struct ring3_mailbox *mb;
+    uint32_t args[8] = {0};
+    unsigned int i;
+    int rc;
+
+    if (argc < 3) {
+        fprintf(stderr,
+                "Usage: kvm_ring_runner exec-ai <target_cpl> <cap_rights> <code_hex> [initial_rdi] [initial_rsi] [l3_code_hex]\n");
+        return 1;
+    }
+
+    target_cpl = (uint32_t)strtoul(argv[0], NULL, 0);
+    cap_rights = (uint32_t)strtoul(argv[1], NULL, 0);
+    if (target_cpl > 3U) {
+        fprintf(stderr, "Invalid target_cpl %u (expected 0..3)\n", target_cpl);
+        return 1;
+    }
+
+    memset(&ai_req, 0, sizeof(ai_req));
+    ai_req.enabled = 1U;
+    ai_req.target_cpl = target_cpl;
+    ai_req.requested_caps = cap_rights;
+    if (parse_hex_bytes(argv[2], ai_req.code, AI_MAX_CODE_BYTES, &ai_req.code_len) < 0) {
+        fprintf(stderr, "Invalid code_hex (must be even-length hex <= %u bytes)\n",
+                AI_MAX_CODE_BYTES);
+        return 1;
+    }
+    if (argc >= 4)
+        ai_req.initial_rdi = strtoull(argv[3], NULL, 0);
+    if (argc >= 5)
+        ai_req.initial_rsi = strtoull(argv[4], NULL, 0);
+    if (argc >= 6 && argv[5][0] != '\0') {
+        if (parse_hex_bytes(argv[5], ai_req.l3_code, AI_MAX_L3_CODE_BYTES,
+                            &ai_req.l3_code_len) < 0) {
+            fprintf(stderr, "Invalid l3_code_hex (must be even-length hex <= %u bytes)\n",
+                    AI_MAX_L3_CODE_BYTES);
+            return 1;
+        }
+        ai_req.run_l3_payload = 1U;
+    }
+
+    rc = run_guest_req(fw_path, RING_TEST_AI_EXEC, DG_OP_INFO, args, &ai_req, &res);
+    mb = &res.mailbox;
+
+    printf("{\n");
+    printf("  \"op\": %u,\n", mb->op);
+    printf("  \"status\": %u,\n", mb->status);
+    printf("  \"faulted\": %s,\n", res.faulted ? "true" : "false");
+    if (res.faulted) {
+        printf("  \"fault_vector\": %u,\n", res.fault_vector);
+        printf("  \"fault_error_code\": %u,\n", res.fault_error_code);
+        printf("  \"fault_rip\": \"0x%" PRIx64 "\",\n", res.fault_rip);
+        printf("  \"fault_cr2\": \"0x%" PRIx64 "\",\n", res.fault_cr2);
+    }
+    printf("  \"cpl_hops\": [");
+    for (i = 0; i < mb->hop_count && i < 8U; ++i)
+        printf("%s%u", i ? ", " : "", mb->hops[i].cpl);
+    printf("],\n");
+    printf("  \"nested_l3\": {\n");
+    printf("    \"nested_executed\": %u,\n", mb->nested.nested_executed);
+    printf("    \"virt_vendor\": %u,\n", mb->nested.virt_vendor);
+    printf("    \"npt_enabled\": %u,\n", mb->nested.npt_enabled);
+    printf("    \"guest_asid\": %u,\n", mb->nested.guest_asid);
+    printf("    \"vmexit_code\": %" PRIu64 ",\n", mb->nested.vmexit_code);
+    printf("    \"vmrun_tsc_cycles\": %" PRIu64 ",\n", mb->nested.vmrun_tsc_cycles);
+    printf("    \"l3_attestation_hash\": \"0x%016" PRIx64 "\",\n", mb->nested.l3_attestation_hash);
+    printf("    \"l3_rip_after_exit\": \"0x%" PRIx64 "\"\n", mb->nested.l3_rip_after_exit);
+    printf("  },\n");
+    printf("  \"ai_exec\": {\n");
+    printf("    \"executed\": %u,\n", mb->ai_exec.executed);
+    printf("    \"escalated_from_cpl\": %u,\n", mb->ai_exec.escalated_from_cpl);
+    printf("    \"executed_at_cpl\": %u,\n", mb->ai_exec.executed_at_cpl);
+    printf("    \"cap_minted_rights\": %u,\n", mb->ai_exec.cap_minted_rights);
+    printf("    \"ret_rax\": \"0x%" PRIx64 "\",\n", mb->ai_exec.ret_rax);
+    printf("    \"ret_rdx\": \"0x%" PRIx64 "\",\n", mb->ai_exec.ret_rdx);
+    printf("    \"exec_tsc_cycles\": %" PRIu64 ",\n", mb->ai_exec.exec_tsc_cycles);
+    printf("    \"exec_va\": \"0x%" PRIx64 "\",\n", mb->ai_exec.exec_va);
+    printf("    \"l3_ai_executed\": %u,\n", mb->ai_exec.l3_ai_executed);
+    printf("    \"l3_vmexit_code\": %u,\n", mb->ai_exec.l3_vmexit_code);
+    printf("    \"l3_ret_rax\": \"0x%" PRIx64 "\"\n", mb->ai_exec.l3_ret_rax);
+    printf("  }");
+    if (res.error_msg[0] != '\0')
+        printf(",\n  \"error\": \"%s\"", res.error_msg);
+    printf("\n}\n");
+
+    return (rc == 0 && !res.faulted && mb->ai_exec.executed == 1U) ? 0 : 1;
+}
+
 int main(int argc, char **argv)
 {
     const char *fw_path = getenv("KVM_RINGS_FIRMWARE");
@@ -538,7 +682,8 @@ int main(int argc, char **argv)
     }
 
     if (idx >= argc) {
-        fprintf(stderr, "Usage: %s [--firmware <path>] <eval <op_id> [args...] | verify-isolation>\n",
+        fprintf(stderr,
+                "Usage: %s [--firmware <path>] <eval <op_id> [args...] | verify-isolation | exec-ai <target_cpl> <cap_rights> <code_hex> [rdi] [rsi] [l3_hex]>\n",
                 argv[0]);
         return 1;
     }
@@ -547,6 +692,8 @@ int main(int argc, char **argv)
         return cmd_eval(fw_path, argc - (idx + 1), argv + (idx + 1));
     if (strcmp(argv[idx], "verify-isolation") == 0)
         return cmd_verify_isolation(fw_path);
+    if (strcmp(argv[idx], "exec-ai") == 0)
+        return cmd_exec_ai(fw_path, argc - (idx + 1), argv + (idx + 1));
 
     fprintf(stderr, "Unknown subcommand: %s\n", argv[idx]);
     return 1;

@@ -38,7 +38,13 @@ KVMAIFS_FILES = (
     "audit_ring",
     "nested_virt",
     "ring0_hw",
+    "ai_policy",
 )
+
+# Feature & policy constants.
+DG_FEAT_AI_AUTONOMOUS = 1 << 6
+DG_AI_POLICY_READ = 0
+DG_AI_POLICY_WRITE = 1
 
 # Request v2 flags & status bits (must match include/uapi/gate_uapi.h).
 DG_REQ_FLAG_VERIFY_ASM = 1 << 0
@@ -70,6 +76,7 @@ LAYOUT_V2 = struct.Struct("=22I5Q")         # 128B: abi, op, flags, inode_hint, 
 LAYOUT_MM_INFO = struct.Struct("=2I7Q")     # 64B: abi, shm_order, shm_bytes, active_sessions, total_alloc_pages, slab_session_objs, slab_audit_objs, ring_submissions, reserved
 LAYOUT_NESTED_INFO = struct.Struct("=4I16s16s2Q")  # 64B: abi, virt_flags, max_asid, cpl, hv_signature[16], cpu_vendor[16], efer_snapshot, reserved
 LAYOUT_RING0_HW = struct.Struct("=4I4Q2I2Q2I6Q")  # 128B: abi, cpu_id, cpl, tr_selector, cr0, cr4, efer, pat_msr, gdtr_limit, idtr_limit, shm_pfn_base, shm_pte_flags, shm_pages_verified, irqs_enabled, tsc_khz_est, percpu_evals, reserved[4]
+LAYOUT_AI_POLICY = struct.Struct("=6I5Q")        # 64B: abi, cmd, authority_mask, escalated_cpl, cap_rights, gate_override_op, policy_seq, ai_model_tag, last_exec_rax, last_mutation_tsc, reserved
 LAYOUT_SHM_RING_HDR = struct.Struct("=4I6Q")  # 64B: magic, capacity, head, tail, produced_total, consumed_total, last_tsc, reserved[3]
 LAYOUT_SHM_SLOT = struct.Struct("=16I2Q")   # 80B: op, flags, args[8], out[4], cpl, status, tsc_cycles, receipt_hash
 LAYOUT_U32 = struct.Struct("=I")
@@ -93,6 +100,7 @@ DG_IOCTL_MM_INFO = _ior("L", 0x42, LAYOUT_MM_INFO.size)
 DG_IOCTL_RING_KICK = _iowr("L", 0x43, LAYOUT_U32.size)
 DG_IOCTL_NESTED_INFO = _ior("L", 0x44, LAYOUT_NESTED_INFO.size)
 DG_IOCTL_RING0_HW = _ior("L", 0x45, LAYOUT_RING0_HW.size)
+DG_IOCTL_AI_POLICY = _iowr("L", 0x46, LAYOUT_AI_POLICY.size)
 
 OPERATIONS: dict[str, tuple[int, int]] = {
     "info": (0, 0),
@@ -419,6 +427,95 @@ def get_ring0_hw_info(device_path: str = DEVICE) -> dict[str, Any]:
     }
 
 
+def _unpack_ai_policy(buf: bytearray) -> dict[str, Any]:
+    (
+        abi,
+        cmd,
+        authority_mask,
+        escalated_cpl,
+        cap_rights,
+        gate_override_op,
+        policy_seq,
+        ai_model_tag,
+        last_exec_rax,
+        last_mutation_tsc,
+        _reserved,
+    ) = LAYOUT_AI_POLICY.unpack(buf)
+    return {
+        "abi": abi,
+        "cmd": cmd,
+        "authority_mask": authority_mask,
+        "escalated_cpl": escalated_cpl,
+        "cap_rights": cap_rights,
+        "gate_override_op": gate_override_op,
+        "policy_seq": policy_seq,
+        "ai_model_tag": ai_model_tag,
+        "last_exec_rax": last_exec_rax,
+        "last_mutation_tsc": last_mutation_tsc,
+    }
+
+
+def get_ai_policy(device_path: str = DEVICE) -> dict[str, Any]:
+    """Read current Ring-0 mutable AI policy state via DG_IOCTL_AI_POLICY."""
+    _require_linux_x86_64()
+    buf = bytearray(
+        LAYOUT_AI_POLICY.pack(ABI_V2, DG_AI_POLICY_READ, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+    )
+    fd = os.open(device_path, os.O_RDWR | os.O_CLOEXEC)
+    try:
+        fcntl.ioctl(fd, DG_IOCTL_AI_POLICY, buf, True)
+    finally:
+        os.close(fd)
+    return _unpack_ai_policy(buf)
+
+
+def set_ai_policy(
+    authority_mask: int,
+    escalated_cpl: int,
+    cap_rights: int,
+    gate_override_op: int = 0,
+    ai_model_tag: int = 0,
+    last_exec_rax: int = 0,
+    device_path: str = DEVICE,
+) -> dict[str, Any]:
+    """Mutate Ring-0 AI policy state via DG_IOCTL_AI_POLICY."""
+    _require_linux_x86_64()
+    if not (0 <= authority_mask <= 0xFFFFFFFF):
+        raise ValueError(f"authority_mask out of uint32 range: {authority_mask}")
+    if not (0 <= escalated_cpl <= 3):
+        raise ValueError(f"escalated_cpl must be 0..3, got {escalated_cpl}")
+    if not (0 <= cap_rights <= 0xFFFFFFFF):
+        raise ValueError(f"cap_rights out of uint32 range: {cap_rights}")
+    if not (0 <= gate_override_op < len(OPERATIONS)):
+        raise ValueError(f"gate_override_op must be 0..17, got {gate_override_op}")
+    if not (0 <= ai_model_tag <= 0xFFFFFFFFFFFFFFFF):
+        raise ValueError(f"ai_model_tag out of uint64 range: {ai_model_tag}")
+    if not (0 <= last_exec_rax <= 0xFFFFFFFFFFFFFFFF):
+        raise ValueError(f"last_exec_rax out of uint64 range: {last_exec_rax}")
+
+    buf = bytearray(
+        LAYOUT_AI_POLICY.pack(
+            ABI_V2,
+            DG_AI_POLICY_WRITE,
+            authority_mask,
+            escalated_cpl,
+            cap_rights,
+            gate_override_op,
+            0,
+            ai_model_tag,
+            last_exec_rax,
+            0,
+            0,
+        )
+    )
+    fd = os.open(device_path, os.O_RDWR | os.O_CLOEXEC)
+    try:
+        fcntl.ioctl(fd, DG_IOCTL_AI_POLICY, buf, True)
+    finally:
+        os.close(fd)
+    return _unpack_ai_policy(buf)
+
+
 def _normalize_batch_item(item: Any) -> tuple[str, int, list[int], int]:
     default_flags = DG_REQ_FLAG_VERIFY_ASM | DG_REQ_FLAG_RECORD_AUDIT
     if isinstance(item, dict):
@@ -587,6 +684,76 @@ def evaluate_kvm_4ring(
         raise RuntimeError(f"Unexpected nested L3 VMEXIT code: 0x{vmexit_code:x} (expected 0x81)")
     result["operation"] = name
     result["op"] = op_id
+    return result
+
+
+def _validate_machine_hex(code_hex: str, max_bytes: int, label: str) -> str:
+    cleaned = code_hex.strip().lower()
+    if cleaned.startswith("0x"):
+        cleaned = cleaned[2:]
+    if not cleaned:
+        raise ValueError(f"{label} cannot be empty")
+    try:
+        raw = bytes.fromhex(cleaned)
+    except ValueError as exc:
+        raise ValueError(f"Invalid hex in {label}: {code_hex!r}") from exc
+    if len(cleaned) != len(raw) * 2:
+        raise ValueError(f"{label} must contain pure hex characters without spaces")
+    if len(raw) > max_bytes:
+        raise ValueError(f"{label} length {len(raw)}B exceeds max {max_bytes}B")
+    return cleaned
+
+
+def exec_kvm_ai_payload(
+    target_cpl: int,
+    cap_rights: int,
+    code_hex: str,
+    initial_rdi: int = 0,
+    initial_rsi: int = 0,
+    l3_code_hex: str = "",
+    runner_path: str | Path | None = None,
+    allow_fault: bool = False,
+) -> dict[str, Any]:
+    """Execute native x86-64 (and optional L3 nested SVM) machine code via kvm_ring_runner exec-ai."""
+    if not (0 <= target_cpl <= 3):
+        raise ValueError(f"target_cpl must be 0..3, got {target_cpl}")
+    if not (0 <= cap_rights <= 0xFFFFFFFF):
+        raise ValueError(f"cap_rights out of uint32 range: {cap_rights}")
+    if not (0 <= initial_rdi <= 0xFFFFFFFFFFFFFFFF):
+        raise ValueError(f"initial_rdi out of uint64 range: {initial_rdi}")
+    if not (0 <= initial_rsi <= 0xFFFFFFFFFFFFFFFF):
+        raise ValueError(f"initial_rsi out of uint64 range: {initial_rsi}")
+
+    clean_code = _validate_machine_hex(code_hex, 256, "code_hex")
+    clean_l3 = _validate_machine_hex(l3_code_hex, 128, "l3_code_hex") if l3_code_hex else ""
+
+    runner = _resolve_runner_path(runner_path if runner_path is not None else DEFAULT_RUNNER_PATH)
+    cmd = [str(runner)]
+    if not os.environ.get("KVM_RINGS_FIRMWARE") and DEFAULT_FIRMWARE_PATH.is_file():
+        cmd.extend(["--firmware", str(DEFAULT_FIRMWARE_PATH)])
+    cmd.extend([
+        "exec-ai",
+        str(target_cpl),
+        hex(cap_rights),
+        clean_code,
+        hex(initial_rdi),
+        hex(initial_rsi),
+    ])
+    if clean_l3:
+        cmd.append(clean_l3)
+
+    proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    try:
+        result = json.loads(proc.stdout)
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(
+            f"kvm_ring_runner exec-ai failed (rc={proc.returncode}): "
+            f"{proc.stderr.strip() or proc.stdout.strip()}"
+        ) from exc
+    if not allow_fault and (proc.returncode != 0 or result.get("faulted")):
+        raise RuntimeError(
+            f"kvm_ring_runner exec-ai faulted/failed (rc={proc.returncode}): {result}"
+        )
     return result
 
 
@@ -778,6 +945,25 @@ def _build_parser() -> argparse.ArgumentParser:
     p_4r.add_argument("operation", help="Operation name or numeric id (0..17)")
     p_4r.add_argument("args", nargs="*", type=lambda s: int(s, 0))
     p_4r.add_argument("--runner", default=str(DEFAULT_RUNNER_PATH))
+
+    p_pol = sub.add_parser("ai-policy", help="Read or mutate Ring-0 DG_IOCTL_AI_POLICY state")
+    p_pol.add_argument("--set", action="store_true", help="Write updated Ring-0 policy")
+    p_pol.add_argument("--authority-mask", type=lambda s: int(s, 0), default=0xFF)
+    p_pol.add_argument("--escalated-cpl", type=lambda s: int(s, 0), default=0)
+    p_pol.add_argument("--cap-rights", type=lambda s: int(s, 0), default=0xFF)
+    p_pol.add_argument("--gate-override-op", type=lambda s: int(s, 0), default=0)
+    p_pol.add_argument("--ai-model-tag", type=lambda s: int(s, 0), default=0x44535634)
+    p_pol.add_argument("--last-exec-rax", type=lambda s: int(s, 0), default=0)
+
+    p_ex = sub.add_parser("exec-ai", help="Execute native x86-64 / L3 code via kvm_ring_runner exec-ai")
+    p_ex.add_argument("target_cpl", type=lambda s: int(s, 0))
+    p_ex.add_argument("cap_rights", type=lambda s: int(s, 0))
+    p_ex.add_argument("code_hex")
+    p_ex.add_argument("--rdi", type=lambda s: int(s, 0), default=0)
+    p_ex.add_argument("--rsi", type=lambda s: int(s, 0), default=0)
+    p_ex.add_argument("--l3-code", default="")
+    p_ex.add_argument("--runner", default=str(DEFAULT_RUNNER_PATH))
+    p_ex.add_argument("--allow-fault", action="store_true")
     return p
 
 
@@ -848,6 +1034,35 @@ def main(argv: list[str] | None = None) -> int:
         dec = decode_operation(res["operation"], res)
         if dec is not None:
             res["decoded"] = dec
+        print(json.dumps(res, indent=2))
+        return 0
+
+    if a.command == "ai-policy":
+        if a.set:
+            res = set_ai_policy(
+                a.authority_mask,
+                a.escalated_cpl,
+                a.cap_rights,
+                gate_override_op=a.gate_override_op,
+                ai_model_tag=a.ai_model_tag,
+                last_exec_rax=a.last_exec_rax,
+            )
+        else:
+            res = get_ai_policy()
+        print(json.dumps(res, indent=2))
+        return 0
+
+    if a.command == "exec-ai":
+        res = exec_kvm_ai_payload(
+            a.target_cpl,
+            a.cap_rights,
+            a.code_hex,
+            initial_rdi=a.rdi,
+            initial_rsi=a.rsi,
+            l3_code_hex=a.l3_code,
+            runner_path=a.runner,
+            allow_fault=a.allow_fault,
+        )
         print(json.dumps(res, indent=2))
         return 0
 

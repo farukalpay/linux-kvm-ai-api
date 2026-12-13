@@ -9,6 +9,7 @@
 #include <linux/uaccess.h>
 #include <linux/capability.h>
 #include <linux/string.h>
+#include <linux/kstrtox.h>
 #include <linux/errno.h>
 
 #include "uapi/gate_uapi.h"
@@ -48,7 +49,8 @@ static u32 kvmaifs_feature_mask(void)
 	       DG_FEAT_MMAP_SPSC_RING |
 	       DG_FEAT_KVMAIFS |
 	       DG_FEAT_EXTENDED_GATES |
-	       DG_FEAT_NESTED_VIRT;
+	       DG_FEAT_NESTED_VIRT |
+	       DG_FEAT_AI_AUTONOMOUS;
 }
 
 static int kvmaifs_status_show(struct seq_file *m, void *v)
@@ -63,7 +65,7 @@ static int kvmaifs_status_show(struct seq_file *m, void *v)
 	seq_printf(m, "op_count: %u\n", DG_OP_COUNT);
 	seq_printf(m, "ring0_cpl: %u\n", kvmai_current_cpl());
 	seq_printf(m, "features_hex: 0x%08x\n", feats);
-	seq_printf(m, "features: scalar_v1 asm_x86_64 mmap_spsc_ring kvmaifs extended_gates nested_virt\n");
+	seq_printf(m, "features: scalar_v1 asm_x86_64 mmap_spsc_ring kvmaifs extended_gates nested_virt ai_autonomous\n");
 	seq_printf(m, "total_evals: %llu\n", kvmai_total_evals());
 	seq_printf(m, "cpu_vendor: %s\n", ninfo.cpu_vendor);
 	seq_printf(m, "hv_signature: %s\n", ninfo.hv_signature);
@@ -221,9 +223,85 @@ static const struct file_operations kvmaifs_ring0_hw_fops = {
 	.release = single_release,
 };
 
+static int kvmaifs_ai_policy_show(struct seq_file *m, void *v)
+{
+	kvmai_format_ai_policy(m);
+	return 0;
+}
+
+static int kvmaifs_ai_policy_open(struct inode *inode, struct file *file)
+{
+	return single_open(file, kvmaifs_ai_policy_show, NULL);
+}
+
+static ssize_t kvmaifs_ai_policy_write(struct file *file, const char __user *buf,
+				       size_t len, loff_t *ppos)
+{
+	char kbuf[64];
+	char *p, *tok;
+	u32 vals[3];
+	struct dg_ai_policy pol;
+	size_t n;
+	int idx, rc;
+
+	if (!capable(CAP_SYS_ADMIN))
+		return -EPERM;
+	if (!len || len >= sizeof(kbuf))
+		return -EINVAL;
+	if (copy_from_user(kbuf, buf, len))
+		return -EFAULT;
+	kbuf[len] = '\0';
+
+	n = len;
+	while (n > 0 && (kbuf[n - 1] == '\n' || kbuf[n - 1] == '\r'))
+		kbuf[--n] = '\0';
+
+	if (strcmp(kbuf, "reset") == 0) {
+		kvmai_reset_ai_policy();
+		return (ssize_t)len;
+	}
+
+	p = kbuf;
+	for (idx = 0; idx < 3; ++idx) {
+		tok = strsep(&p, ",");
+		if (!tok || !*tok)
+			return -EINVAL;
+		rc = kstrtou32(tok, 0, &vals[idx]);
+		if (rc)
+			return rc;
+	}
+	if (p != NULL)
+		return -EINVAL;
+
+	memset(&pol, 0, sizeof(pol));
+	pol.abi = DG_ABI_VERSION_V2;
+	pol.cmd = DG_AI_POLICY_READ;
+	rc = kvmai_ai_policy_rw(&pol);
+	if (rc)
+		return rc;
+
+	pol.cmd = DG_AI_POLICY_WRITE;
+	pol.authority_mask = vals[0];
+	pol.escalated_cpl = vals[1];
+	pol.cap_rights = vals[2];
+	rc = kvmai_ai_policy_rw(&pol);
+	if (rc)
+		return rc;
+
+	return (ssize_t)len;
+}
+
+static const struct file_operations kvmaifs_ai_policy_fops = {
+	.open    = kvmaifs_ai_policy_open,
+	.read    = seq_read,
+	.write   = kvmaifs_ai_policy_write,
+	.llseek  = seq_lseek,
+	.release = single_release,
+};
+
 static int kvmaifs_control_show(struct seq_file *m, void *v)
 {
-	seq_puts(m, "commands: reset_stats clear_audit\n");
+	seq_puts(m, "commands: reset_stats clear_audit clear_ai_policy\n");
 	return 0;
 }
 
@@ -254,6 +332,8 @@ static ssize_t kvmaifs_control_write(struct file *file, const char __user *buf,
 		kvmai_reset_stats();
 	else if (strcmp(kbuf, "clear_audit") == 0)
 		kvmai_clear_audit();
+	else if (strcmp(kbuf, "clear_ai_policy") == 0)
+		kvmai_reset_ai_policy();
 	else
 		return -EINVAL;
 
@@ -284,6 +364,7 @@ static const struct tree_descr kvmaifs_files[] = {
 	[7] = { "nested_virt",   &kvmaifs_nested_virt_fops,   0444 },
 	[8] = { "control",       &kvmaifs_control_fops,       0644 },
 	[9] = { "ring0_hw",      &kvmaifs_ring0_hw_fops,      0444 },
+	[10] = { "ai_policy",    &kvmaifs_ai_policy_fops,     0644 },
 	{ "", NULL, 0 },
 };
 

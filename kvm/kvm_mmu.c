@@ -141,19 +141,21 @@ static uint64_t l2_page_flags(uint64_t addr)
         return rw_user;
 
     /* L3 Nested Guest: Text 0x070000..0x070FFF (R-X, U=0), Mailbox 0x071000..0x071FFF (RW-, U=0, NX),
-     * Stack 0x072000..0x073FFF (RW-, U=0, NX) */
+     * Stack 0x072000..0x073FFF (RW-, U=0, NX), AI L3 Payload 0x075000..0x075FFF (RW-, U=0, NX initially) */
     if (addr >= L3_TEXT_ADDR && addr < L3_MAILBOX_ADDR)
         return rx_kern;
     if (addr >= L3_MAILBOX_ADDR && addr < L3_STACK_BOT)
         return rw_kern;
     if (addr >= L3_STACK_BOT && addr < L3_STACK_TOP)
         return rw_kern;
+    if (addr == VMM_AI_L3_ADDR)
+        return rw_kern;
 
     /* PMM Pool: 0x080000..0x0FFFFF (128 x 4 KiB frames, RW-, U=0, NX) */
     if (addr >= PMM_POOL_BASE && addr < PMM_POOL_BASE + ((uint64_t)PMM_POOL_FRAMES * KVM_PAGE_SIZE))
         return rw_kern;
 
-    /* VMM_DYN_BASE (0x100000) and remaining pages start unmapped (P=0) */
+    /* VMM_DYN_BASE (0x100000), VMM_AI_EXEC_ADDR (0x102000), and remaining pages start unmapped (P=0) */
     return 0ULL;
 }
 

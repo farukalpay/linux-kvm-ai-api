@@ -29,6 +29,7 @@ static_assert(sizeof(struct dg_gate_request_v2) == 128);
 static_assert(sizeof(struct dg_mm_info) == 64);
 static_assert(sizeof(struct dg_nested_info) == 64);
 static_assert(sizeof(struct dg_ring0_hw_info) == 128);
+static_assert(sizeof(struct dg_ai_policy) == 64);
 static_assert(sizeof(struct dg_shm_slot) == 80);
 static_assert(sizeof(struct dg_shm_ring) <= DG_SHM_BYTES);
 
@@ -104,7 +105,8 @@ static int dg_eval_v2(struct kvmai_session *s, struct dg_gate_request_v2 *r)
 		o[1] = DG_OP_NESTED_VIRT_GATE;
 		o[2] = DG_FEAT_SCALAR_V1 | DG_FEAT_ASM_X86_64 |
 		       DG_FEAT_MMAP_SPSC_RING | DG_FEAT_KVMAIFS |
-		       DG_FEAT_EXTENDED_GATES | DG_FEAT_NESTED_VIRT;
+		       DG_FEAT_EXTENDED_GATES | DG_FEAT_NESTED_VIRT |
+		       DG_FEAT_AI_AUTONOMOUS;
 		o[3] = DG_OP_COUNT;
 	} else {
 		if (dg_dispatch_c(r->op, a, o) != 0)
@@ -238,6 +240,18 @@ static long dg_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 
 		kvmai_query_ring0_hw(s, &hw);
 		if (copy_to_user(p, &hw, sizeof(hw)))
+			return -EFAULT;
+		return 0;
+	}
+	case DG_IOCTL_AI_POLICY: {
+		struct dg_ai_policy pol;
+
+		if (copy_from_user(&pol, p, sizeof(pol)))
+			return -EFAULT;
+		rc = kvmai_ai_policy_rw(&pol);
+		if (rc)
+			return rc;
+		if (copy_to_user(p, &pol, sizeof(pol)))
 			return -EFAULT;
 		return 0;
 	}
