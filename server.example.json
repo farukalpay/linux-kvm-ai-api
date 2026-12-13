@@ -1,0 +1,27 @@
+{
+  "hostname": "sandbox-01.example.net",
+  "provider_status": "Running",
+  "region": "Frankfurt",
+  "datacenter": "MC4",
+  "os": "Debian 13",
+  "architecture_required": "x86_64",
+  "vcpu_allocated": 2,
+  "ram_gib_allocated": 4,
+  "ipv4": null,
+  "ipv6": null,
+  "console_url": null,
+  "kvm_required": true,
+  "nested_virtualization_required_if_vps": true,
+  "panel_snapshot": {
+    "uptime": "12 h 18 min",
+    "cpu_percent": 4,
+    "memory_used_gib": 3.0,
+    "network_down_kbit_s": 107,
+    "network_up_kbit_s": 0,
+    "disk_read_bytes_s": 0,
+    "disk_write_bytes_s": 0,
+    "chart_window_seconds": 60
+  },
+  "kvm_required_state": "enabled",
+  "kvm_software_fallback": false
+}
