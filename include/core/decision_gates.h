@@ -137,6 +137,24 @@
 #define DG_VIEW_FOLD          2
 #define DG_VIEW_TEXT          4
 
+/* Memory pressure tiers (op 13). */
+#define DG_MM_NORMAL          0U
+#define DG_MM_LOW_RECLAIM     1U
+#define DG_MM_HIGH_THROTTLE   2U
+#define DG_MM_OOM_VETO        3U
+
+/* AI context budget bounds (op 16). */
+#define DG_AI_CTX_MAX         1048576U
+#define DG_AI_OUT_MAX         32768U
+
+/* Nested virtualization admission constants (op 17). */
+#define DG_NESTED_MAX_DEPTH      3U
+#define DG_NESTED_MIN_NPT_PAGES  4U
+#define DG_NESTED_DENIED         0U
+#define DG_NESTED_SHADOW_ONLY    1U
+#define DG_NESTED_SVM_NPT_ADMIT  2U
+#define DG_NESTED_VMX_EPT_ADMIT  3U
+
 #if defined(__ASSEMBLER__) || defined(__ASSEMBLY__)
 #ifndef DG_OPERATOR_RET
 #define DG_OPERATOR_RET ret
@@ -152,6 +170,12 @@
 #define DG_GATE_INVALID32 UINT32_MAX
 #define DG_GATE_INVALID64 UINT64_MAX
 #endif
+
+static const unsigned char dg_argc[18] = {
+    0, 5, 5, 3, 1, 4, 2, 7, 1, 1, 5, 4, 4, 5, 6, 4, 4, 5
+};
+
+extern int dg_dispatch_asm(uint32_t op, const uint32_t args[8], uint32_t out[4]);
 
 #ifdef DG_WORKFLOW_ADMISSION_ASM
 extern void dg_build_queue_asm(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t *);
@@ -184,6 +208,27 @@ static inline uint32_t dg_gate_pop16(uint32_t v) {
     v = (v & 0x3333U) + ((v >> 2) & 0x3333U);
     v = (v + (v >> 4)) & 0x0f0fU;
     return (v + (v >> 8)) & 31U;
+}
+
+static inline void dg_store64_words(uint32_t out[4], uint64_t v) {
+    out[0] = (uint32_t)v;
+    out[1] = (uint32_t)(v >> 32);
+    out[2] = 0U;
+    out[3] = 0U;
+}
+
+static inline uint64_t dg_fnv1a64_words(const uint32_t *w, unsigned int n) {
+    uint64_t h = 0xcbf29ce484222325ULL;
+    unsigned int i, b;
+    for (i = 0; i < n; ++i) {
+        uint32_t v = w[i];
+        for (b = 0; b < 4U; ++b) {
+            h ^= (uint64_t)(v & 0xffU);
+            h *= 0x100000001b3ULL;
+            v >>= 8;
+        }
+    }
+    return h;
 }
 
 static inline void dg_build_queue_c(uint32_t expected, uint32_t present, uint32_t changed,
@@ -318,6 +363,174 @@ static inline uint64_t dg_workflow_interval_c(uint32_t kind, uint32_t a, uint32_
         if (lo > limit) lo = limit;
     } else if (kind != 2 || limit != 10000 || hi > limit || hi == lo) return 0;
     return ((uint64_t)hi << 32) | lo;
+}
+
+static inline void dg_mm_pressure_c(uint32_t total_pages, uint32_t free_pages,
+        uint32_t slab_pages, uint32_t dirty_pages, uint32_t flags, uint32_t out[4]) {
+    uint32_t tier;
+    if (!total_pages || free_pages > total_pages || slab_pages > total_pages ||
+        dirty_pages > total_pages || (flags & ~0x7U)) {
+        out[0] = DG_GATE_INVALID32;
+        out[1] = out[2] = out[3] = 0U;
+        return;
+    }
+    tier = ((flags & 0x4U) || free_pages <= (total_pages >> 4)) ? DG_MM_OOM_VETO :
+           ((free_pages <= (total_pages >> 3) || dirty_pages > (total_pages >> 2)) ? DG_MM_HIGH_THROTTLE :
+           ((free_pages <= (total_pages >> 2) || slab_pages > (total_pages >> 2)) ? DG_MM_LOW_RECLAIM : DG_MM_NORMAL));
+    out[0] = tier;
+    out[1] = (tier >= 2U && (total_pages >> 2) > free_pages) ? ((total_pages >> 2) - free_pages) : (dirty_pages >> 1);
+    out[2] = (tier < 3U && ((flags & 0x1U) || tier <= 1U)) ? 1U : 0U;
+    out[3] = free_pages > (total_pages >> 4) ? (free_pages - (total_pages >> 4)) : 0U;
+}
+
+static inline void dg_fs_quota_gate_c(uint32_t fs_flags, uint32_t inodes_used,
+        uint32_t inodes_max, uint32_t blocks_used, uint32_t blocks_max,
+        uint32_t req_blocks, uint32_t out[4]) {
+    uint32_t rem_i, rem_b, verdict;
+    if ((fs_flags & ~0x0fU) || !inodes_max || !blocks_max ||
+        inodes_used > inodes_max || blocks_used > blocks_max) {
+        out[0] = DG_GATE_INVALID32;
+        out[1] = out[2] = out[3] = 0U;
+        return;
+    }
+    rem_i = inodes_max - inodes_used;
+    rem_b = blocks_max - blocks_used;
+    verdict = (fs_flags & 0x8U) || !(fs_flags & 0x1U) ? 0U :
+              (!(fs_flags & 0x2U) ? (req_blocks == 0U ? 1U : 2U) :
+              (!(fs_flags & 0x4U) ? 3U :
+              (((req_blocks > 0U && rem_i == 0U) || req_blocks > rem_b) ? 4U : 5U)));
+    out[0] = verdict;
+    out[1] = rem_i;
+    out[2] = rem_b;
+    out[3] = (verdict == 5U) ? (rem_b - req_blocks) : rem_b;
+}
+
+static inline uint32_t dg_ring_transition_c(uint32_t from_cpl, uint32_t to_cpl,
+        uint32_t vector, uint32_t page_flags) {
+    if (from_cpl > 3U || to_cpl > 3U || vector > 0xffU || page_flags > 0x0fU)
+        return DG_GATE_INVALID32;
+    if (!(page_flags & 0x1U) || ((page_flags & 0xAU) == 0xAU))
+        return 0U;
+    if ((to_cpl == 3U && !(page_flags & 0x4U)) || (to_cpl < 3U && ((page_flags & 0xCU) == 0xCU)))
+        return 0U;
+    if (from_cpl == 3U && to_cpl == 2U && vector == 0x92U) return 1U;
+    if (from_cpl == 2U && to_cpl == 1U && vector == 0x91U) return 2U;
+    if (from_cpl == 1U && to_cpl == 0U && vector == 0x90U) return 3U;
+    if (from_cpl == 3U && to_cpl == 0U && (vector == 0x80U || vector == 0x9FU)) return 4U;
+    if (vector == 0xCFU && from_cpl < to_cpl && (to_cpl - from_cpl == 1U || (from_cpl == 0U && to_cpl == 3U)))
+        return 5U;
+    return 0U;
+}
+
+static inline void dg_ai_context_budget_c(uint32_t flags, uint32_t prompt_tokens,
+        uint32_t max_out_tokens, uint32_t latency_ms, uint32_t out[4]) {
+    uint32_t avail, clamped, tier;
+    if ((flags & ~0x1fU) || !prompt_tokens || prompt_tokens >= DG_AI_CTX_MAX || !max_out_tokens) {
+        out[0] = DG_GATE_INVALID32;
+        out[1] = out[2] = out[3] = 0U;
+        return;
+    }
+    avail = DG_AI_CTX_MAX - prompt_tokens;
+    if ((flags & 0x10U) || (flags & 0x7U) != 0x7U) {
+        out[0] = 0U;
+        out[1] = 0U;
+        out[2] = 0U;
+        out[3] = avail;
+        return;
+    }
+    clamped = max_out_tokens > DG_AI_OUT_MAX ? DG_AI_OUT_MAX : max_out_tokens;
+    if (clamped > avail) clamped = avail;
+    tier = (!(flags & 0x8U) || latency_ms < 1500U) ? 0U :
+           (latency_ms < 5000U ? 1U : (latency_ms < 15000U ? 2U : 3U));
+    out[0] = 1U;
+    out[1] = tier;
+    out[2] = clamped;
+    out[3] = avail - clamped;
+}
+
+static inline void dg_nested_virt_gate_c(uint32_t virt_flags, uint32_t max_asid,
+        uint32_t nested_depth, uint32_t npt_pages, uint32_t vmexit_budget, uint32_t out[4]) {
+    uint32_t mode, clamped_exits;
+    if ((virt_flags & ~0x3fU) || nested_depth == 0U || nested_depth > 8U || ((virt_flags & 0x6U) == 0x6U)) {
+        out[0] = DG_GATE_INVALID32;
+        out[1] = out[2] = out[3] = 0U;
+        return;
+    }
+    if ((virt_flags & 0x20U) || !(virt_flags & 0x6U) || !(virt_flags & 0x10U) ||
+        max_asid < 2U || nested_depth > DG_NESTED_MAX_DEPTH || vmexit_budget == 0U) {
+        out[0] = DG_NESTED_DENIED;
+        out[1] = 0U;
+        out[2] = max_asid > 1U ? max_asid - 1U : 0U;
+        out[3] = 0U;
+        return;
+    }
+    mode = ((virt_flags & 0x8U) && npt_pages >= DG_NESTED_MIN_NPT_PAGES) ?
+           ((virt_flags & 0x2U) ? DG_NESTED_SVM_NPT_ADMIT : DG_NESTED_VMX_EPT_ADMIT) :
+           DG_NESTED_SHADOW_ONLY;
+    clamped_exits = vmexit_budget > 4096U ? 4096U : vmexit_budget;
+    out[0] = mode;
+    out[1] = 1U;
+    out[2] = max_asid - 1U;
+    out[3] = clamped_exits;
+}
+
+static inline int dg_dispatch_c(uint32_t op, const uint32_t args[8], uint32_t out[4]) {
+    out[0] = out[1] = out[2] = out[3] = 0U;
+    switch (op) {
+    case 1U:
+        dg_build_queue_c(args[0], args[1], args[2], args[3], args[4], out);
+        return 0;
+    case 2U:
+        dg_store64_words(out, dg_output_span_c(args[0], args[1], args[2], args[3], args[4]));
+        return 0;
+    case 3U:
+        out[0] = dg_workflow_admission_c(args[0], args[1], args[2]);
+        return 0;
+    case 4U:
+        out[0] = dg_approved_plan_c(args[0]);
+        return 0;
+    case 5U:
+        dg_store64_words(out, dg_research_cycle_c(args[0], args[1], args[2], args[3]));
+        return 0;
+    case 6U:
+        out[0] = dg_validation_admission_c(args[0], args[1]);
+        return 0;
+    case 7U:
+        out[0] = dg_validation_cycle_c(args[0], &args[1]);
+        return 0;
+    case 8U:
+        out[0] = dg_fork_plan_c(args[0]);
+        return 0;
+    case 9U:
+        out[0] = dg_release_route_c(args[0]);
+        return 0;
+    case 10U:
+        out[0] = dg_effort_gate_c(args[0], args[1], args[2], args[3], args[4]);
+        return 0;
+    case 11U:
+        out[0] = dg_workflow_view_c(args[0], args[1], args[2], args[3], &out[1]);
+        return 0;
+    case 12U:
+        dg_store64_words(out, dg_workflow_interval_c(args[0], args[1], args[2], args[3]));
+        return 0;
+    case 13U:
+        dg_mm_pressure_c(args[0], args[1], args[2], args[3], args[4], out);
+        return 0;
+    case 14U:
+        dg_fs_quota_gate_c(args[0], args[1], args[2], args[3], args[4], args[5], out);
+        return 0;
+    case 15U:
+        out[0] = dg_ring_transition_c(args[0], args[1], args[2], args[3]);
+        return 0;
+    case 16U:
+        dg_ai_context_budget_c(args[0], args[1], args[2], args[3], out);
+        return 0;
+    case 17U:
+        dg_nested_virt_gate_c(args[0], args[1], args[2], args[3], args[4], out);
+        return 0;
+    default:
+        return -1;
+    }
 }
 
 #endif

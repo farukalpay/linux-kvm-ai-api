@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Read-only deployment metadata plus a short-lived empty KVM VM probe.
-No guest code, memory or virtual CPUs are created. No fallback to emulation.
+"""Read-only deployment metadata plus a short-lived empty KVM VM probe and
+nested virtualization inspection. No fallback to emulation.
 """
 import argparse
 import fcntl
@@ -16,6 +16,45 @@ DEVICE = "/dev/kvm"
 KVM_GET_API_VERSION = 0xAE00
 KVM_CREATE_VM = 0xAE01
 KVM_API_VERSION = 12
+
+
+def _read_sys_param(path: str):
+    try:
+        return Path(path).read_text().strip()
+    except OSError:
+        return None
+
+
+def _read_cpu_virt_flags():
+    flags_found = set()
+    wanted = {"svm", "vmx", "npt", "ept", "nrips", "vmmcall", "hypervisor"}
+    try:
+        for line in Path("/proc/cpuinfo").read_text().splitlines():
+            if line.startswith("flags"):
+                _, val = line.split(":", 1)
+                for tok in val.split():
+                    if tok in wanted:
+                        flags_found.add(tok)
+                break
+    except OSError:
+        pass
+    return sorted(flags_found)
+
+
+def inspect_nested_virt():
+    amd_nested = _read_sys_param("/sys/module/kvm_amd/parameters/nested")
+    intel_nested = _read_sys_param("/sys/module/kvm_intel/parameters/nested")
+    cpu_flags = _read_cpu_virt_flags()
+    nested_enabled = False
+    for val in (amd_nested, intel_nested):
+        if val is not None and val.lower() in ("1", "y", "yes", "true"):
+            nested_enabled = True
+    return {
+        "kvm_amd_nested": amd_nested,
+        "kvm_intel_nested": intel_nested,
+        "nested_enabled": nested_enabled,
+        "cpu_virt_flags": cpu_flags,
+    }
 
 
 def require_kvm():
@@ -37,8 +76,18 @@ def require_kvm():
         finally:
             os.close(fd)
     except OSError as exc:
-        raise RuntimeError(f"KVM preflight failed at {stage}: errno={exc.errno} ({exc.strerror}). No fallback.") from exc
-    return {"device": DEVICE, "api_version": version, "vm_creation": "available", "status": "available"}
+        raise RuntimeError(
+            f"KVM preflight failed at {stage}: errno={exc.errno} ({exc.strerror}). No fallback."
+        ) from exc
+
+    info = {
+        "device": DEVICE,
+        "api_version": version,
+        "vm_creation": "available",
+        "status": "available",
+    }
+    info.update(inspect_nested_virt())
+    return info
 
 
 def observed_server():
@@ -54,10 +103,20 @@ def observed_server():
                 memory[name + "_KiB"] = int(value.split()[0])
     except (OSError, ValueError):
         pass
-    return {"hostname": platform.node(), "os": os_release,
-            "architecture": platform.machine(), "kernel_release": platform.release(),
-            "logical_cpu_count": os.cpu_count(), "process_cpu_affinity_count": len(os.sched_getaffinity(0)),
-            "memory": memory}
+    affinity = None
+    try:
+        affinity = len(os.sched_getaffinity(0))
+    except AttributeError:
+        affinity = os.cpu_count()
+    return {
+        "hostname": platform.node(),
+        "os": os_release,
+        "architecture": platform.machine(),
+        "kernel_release": platform.release(),
+        "logical_cpu_count": os.cpu_count(),
+        "process_cpu_affinity_count": affinity,
+        "memory": memory,
+    }
 
 
 def main():
@@ -73,7 +132,7 @@ def main():
             report["declared"] = declared
         report["kvm"] = require_kvm()
     except (OSError, RuntimeError, ValueError) as exc:
-        report["kvm"] = {"status": "unavailable", "error": str(exc)}
+        report["kvm"] = {"status": "unavailable", "error": str(exc), **inspect_nested_virt()}
         print(json.dumps(report, indent=2), file=sys.stderr)
         return 1
     print(json.dumps(report, indent=2))
